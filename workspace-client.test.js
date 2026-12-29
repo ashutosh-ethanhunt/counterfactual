@@ -203,15 +203,31 @@ test('saveQueue discards delayed old-account replies after identity switch and c
 
 test('workspace-client authenticates and performs owner-scoped CRUD against live Phase 5B server with cookie jar', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-client-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let instance = null;
+  t.after(async () => {
+    const errors = [];
+    if (instance) {
+      try {
+        await instance.close();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'Multiple cleanup errors');
+  });
 
-  const instance = await startLocalServer({
+  instance = await startLocalServer({
     port: 0,
     dbPath: path.join(dir, 'live.sqlite'),
     authOptions: { scryptParams: FAST_SCRYPT },
     logger: () => {}
   });
-  t.after(() => instance.close());
 
   await instance.auth.createAccount({ username: 'alice', password: 'Alice-Live-Password-1!' });
 

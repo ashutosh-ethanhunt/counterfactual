@@ -873,6 +873,7 @@ function startLocalServer(options) {
       const addr = server.address();
       const actualPort = addr && typeof addr === 'object' ? addr.port : port;
       copilotAdapter.setSelfPort(actualPort);
+      let closePromise = null;
       resolve({
         host,
         port: actualPort,
@@ -882,12 +883,17 @@ function startLocalServer(options) {
         copilotAdapter,
         server,
         close() {
-          return new Promise((done) => {
+          if (closePromise) return closePromise;
+          closePromise = new Promise((done) => {
             server.close(() => {
               if (ownsStore) store.close();
               done();
             });
+            if (typeof server.closeIdleConnections === 'function') {
+              server.closeIdleConnections();
+            }
           });
+          return closePromise;
         }
       });
     });

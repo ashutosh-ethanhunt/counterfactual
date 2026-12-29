@@ -16,12 +16,30 @@ const { createAuthService } = require('./auth.js');
 
 const FAST_SCRYPT = { N: 1024, r: 8, p: 1, keylen: 32, maxmem: 16 * 1024 * 1024 };
 
-function makeTempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-store-'));
-  t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+function createCleanup(t) {
+  const stack = [];
+  t.after(async () => {
+    const errors = [];
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      try {
+        await stack[i]();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'Multiple test cleanup errors');
   });
-  return dir;
+  return {
+    defer(fn) {
+      stack.push(fn);
+    },
+    tempDir() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-store-'));
+      stack.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+      return dir;
+    }
+  };
 }
 
 function makeSeedModel() {
@@ -205,10 +223,12 @@ test('validateTitle enforces trimmed non-empty 1..160 length', () => {
 });
 
 test('Owner-scoped WorkspaceStore CRUD, strict A/B isolation, layout-covered revisions, and restart durability', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'nested', 'counterfactual.sqlite');
 
   let store = openWorkspaceStore({ dbPath });
+  cleanup.defer(() => { if (store) store.close(); });
   if (process.platform !== 'win32') {
     const dirMode = fs.statSync(path.dirname(dbPath)).mode & 0o777;
     const fileMode = fs.statSync(dbPath).mode & 0o777;
@@ -268,11 +288,12 @@ test('Owner-scoped WorkspaceStore CRUD, strict A/B isolation, layout-covered rev
 });
 
 test('WorkspaceStore enforces atomic compare-and-swap, in-transaction session revocation check, and bounded history', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'cas.sqlite');
   const storeA = openWorkspaceStore({ dbPath });
   const storeB = openWorkspaceStore({ dbPath });
-  t.after(() => {
+  cleanup.defer(() => {
     storeA.close();
     storeB.close();
   });
@@ -320,11 +341,13 @@ test('WorkspaceStore enforces atomic compare-and-swap, in-transaction session re
 });
 
 test('Phase 5A v1 DB migrates non-destructively to v2, isolates legacy rows, and adopts explicitly with verified backup', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'legacy-v1.sqlite');
 
   // Create an authentic Phase 5A v1 SQLite database (no accounts/sessions, no owner_id)
   const raw = new DatabaseSync(dbPath);
+  cleanup.defer(() => { try { raw.close(); } catch (_e) {} });
   const seed = makeSeedModel();
   seed.scenarios[1].overrides.ads = { mode: 'do', value: 0 };
   const modelJson = JSON.stringify(seed);
@@ -352,7 +375,7 @@ test('Phase 5A v1 DB migrates non-destructively to v2, isolates legacy rows, and
 
   // Open under Phase 5B -> auto-migrates to v2 without exposing or dropping legacy row
   const store = openWorkspaceStore({ dbPath });
-  t.after(() => store.close());
+  cleanup.defer(() => store.close());
 
   const { alice, bob } = await seedTwoUsers(store);
 
@@ -402,13 +425,17 @@ test('Phase 5A v1 DB migrates non-destructively to v2, isolates legacy rows, and
 });
 
 test('WorkspaceStore fails non-destructively on future DB version and corrupt DB files', (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
 
   const futureDbPath = path.join(dir, 'future.sqlite');
   const rawDb = new DatabaseSync(futureDbPath);
-  rawDb.exec('CREATE TABLE keep_me (id INTEGER PRIMARY KEY); INSERT INTO keep_me VALUES (42);');
-  rawDb.exec('PRAGMA user_version = ' + (LATEST_DB_VERSION + 5) + ';');
-  rawDb.close();
+  try {
+    rawDb.exec('CREATE TABLE keep_me (id INTEGER PRIMARY KEY); INSERT INTO keep_me VALUES (42);');
+    rawDb.exec('PRAGMA user_version = ' + (LATEST_DB_VERSION + 5) + ';');
+  } finally {
+    rawDb.close();
+  }
   const futureBefore = fs.readFileSync(futureDbPath);
 
   assert.throws(
@@ -460,9 +487,11 @@ test('Phase 8B C7 & C8 regressions: reject inverted empiricalReceipt CI and live
   assert.equal(validateWorkspaceModel(equalCiModel).ok, true);
 
   // Store createWorkspace propagates 422 INVALID_EMPIRICAL_RECEIPT
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const realDbPath = path.join(dir, 'real.sqlite');
   const store = openWorkspaceStore({ dbPath: realDbPath });
+  cleanup.defer(() => store.close());
   const { alice } = await seedTwoUsers(store);
   assert.throws(
     () => store.createWorkspace(alice.id, { title: 'Bad CI', model: invertedModel }),
@@ -492,4 +521,29 @@ test('Phase 8B C7 & C8 regressions: reject inverted empiricalReceipt CI and live
     (err) => err instanceof StoreError && err.status === 400 && err.code === 'INVALID_DB_PATH'
   );
   assert.equal(fs.existsSync(missingTarget), false, 'Dangling symlink target must not be created');
+});
+
+test('Phase 8D LIFO cleanup regression: SQLite store closes strictly before temp directory removal even when earlier hook throws', async () => {
+  const order = [];
+  const fakeHooks = [];
+  const fakeT = { after(fn) { fakeHooks.push(fn); } };
+  const cleanup = createCleanup(fakeT);
+  const dir = cleanup.tempDir();
+  const dbPath = path.join(dir, 'order.sqlite');
+  const store = openWorkspaceStore({ dbPath });
+  cleanup.defer(() => {
+    order.push('close-store');
+    store.close();
+    assert.throws(() => store._ensureOpen(), /closed/i);
+  });
+  cleanup.defer(() => {
+    order.push('earlier-hook-throws');
+    throw new Error('simulated cleanup failure');
+  });
+
+  // Running the registered t.after hook must execute LIFO, close store despite earlier throw, and still unlink dir
+  assert.equal(fakeHooks.length, 1);
+  await assert.rejects(() => fakeHooks[0](), /simulated cleanup failure/);
+  assert.deepEqual(order, ['earlier-hook-throws', 'close-store']);
+  assert.equal(fs.existsSync(dir), false, 'Temp dir must be removed strictly after store.close()');
 });

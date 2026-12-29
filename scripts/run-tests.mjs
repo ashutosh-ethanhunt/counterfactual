@@ -42,9 +42,16 @@ if (!env.NODE_OPTIONS || !env.NODE_OPTIONS.includes('--max-old-space-size')) {
   env.NODE_OPTIONS = ((env.NODE_OPTIONS || '') + ' --max-old-space-size=512').trim();
 }
 
+// Node 22 applies --test-timeout to each test file subprocess as a whole (not just
+// individual subtests), so a 69-test file like frontend.test.js or scrypt-heavy
+// server tests can exceed 5000ms on shared CI runners. Retain a strict bounded
+// 30000ms default timeout so deadlocks still fail promptly without false timeouts.
+const hasCustomTimeout = extraArgs.some((arg) => arg === '--test-timeout' || arg.startsWith('--test-timeout='));
+const timeoutArgs = hasCustomTimeout ? [] : ['--test-timeout=30000'];
+
 const testRes = spawnSync(
   process.execPath,
-  ['--test', '--test-timeout=5000', ...extraArgs, ...testFiles],
+  ['--test', ...timeoutArgs, ...extraArgs, ...testFiles],
   { stdio: 'inherit', env }
 );
 

@@ -12,10 +12,30 @@ const { startLocalServer, MAX_BODY_BYTES, MAX_LOGIN_BODY_BYTES } = require('./ht
 
 const FAST_SCRYPT = { N: 1024, r: 8, p: 1, keylen: 32, maxmem: 16 * 1024 * 1024 };
 
-function makeTempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-http-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function createCleanup(t) {
+  const stack = [];
+  t.after(async () => {
+    const errors = [];
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      try {
+        await stack[i]();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'Multiple test cleanup errors');
+  });
+  return {
+    defer(fn) {
+      stack.push(fn);
+    },
+    tempDir() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-http-'));
+      stack.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+      return dir;
+    }
+  };
 }
 
 function rawRequest(port, options, body) {
@@ -111,7 +131,8 @@ function createCookieJar(port) {
 }
 
 test('startLocalServer rejects non-loopback bind hosts', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   await assert.rejects(
     () => startLocalServer({ host: '0.0.0.0', port: 0, dbPath: path.join(dir, 'nope.sqlite') }),
     /loopback/i
@@ -123,7 +144,8 @@ test('startLocalServer rejects non-loopback bind hosts', async (t) => {
 });
 
 test('Authenticated two-account isolation, IDOR 404, cross-session CSRF swaps, CAS conflicts, and restart durability', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'tenancy.sqlite');
   const logLines = [];
 
@@ -134,7 +156,7 @@ test('Authenticated two-account isolation, IDOR 404, cross-session CSRF swaps, C
     logger: (line) => logLines.push(line)
   });
   let port = instance.port;
-  t.after(async () => {
+  cleanup.defer(async () => {
     if (instance) await instance.close();
   });
 
@@ -338,7 +360,8 @@ test('Authenticated two-account isolation, IDOR 404, cross-session CSRF swaps, C
 });
 
 test('HTTP security boundaries: Host, Origin/null, Sec-Fetch-Site, traversal, allowlist, oversized login/model, and sentinel privacy', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'sec.sqlite');
   const logLines = [];
   const instance = await startLocalServer({
@@ -348,7 +371,7 @@ test('HTTP security boundaries: Host, Origin/null, Sec-Fetch-Site, traversal, al
     logger: (l) => logLines.push(l)
   });
   const port = instance.port;
-  t.after(() => instance.close());
+  cleanup.defer(() => instance.close());
 
   await instance.auth.createAccount({ username: 'secuser', password: 'SecUser-Password-99!' });
   const jar = createCookieJar(port);
@@ -416,7 +439,8 @@ test('HTTP security boundaries: Host, Origin/null, Sec-Fetch-Site, traversal, al
 
 test('Phase 6 HTTP copilot boundaries: auth, passive status, CSRF, foreign workspace 404, loopback fixture assist, fallback & mid-flight logout', async (t) => {
   const Copilot = require('../copilot-evidence.js');
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'copilot.sqlite');
 
   // 1. Default unconfigured server
@@ -427,7 +451,7 @@ test('Phase 6 HTTP copilot boundaries: auth, passive status, CSRF, foreign works
     copilotOptions: { url: '', model: '' },
     logger: () => {}
   });
-  t.after(() => uncfg.close());
+  cleanup.defer(() => uncfg.close());
 
   await uncfg.auth.createAccount({ username: 'alice', password: 'Alice-Copilot-Pass-1!' });
   await uncfg.auth.createAccount({ username: 'bob', password: 'Bob-Copilot-Pass-2!' });
@@ -527,7 +551,10 @@ test('Phase 6 HTTP copilot boundaries: auth, passive status, CSRF, foreign works
     });
   });
   await new Promise((r) => fixtureSrv.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => fixtureSrv.close(r)));
+  cleanup.defer(() => new Promise((r) => {
+    fixtureSrv.close(r);
+    if (typeof fixtureSrv.closeIdleConnections === 'function') fixtureSrv.closeIdleConnections();
+  }));
   const fixtureUrl = 'http://127.0.0.1:' + fixtureSrv.address().port;
 
   const cfgSrv = await startLocalServer({
@@ -537,7 +564,7 @@ test('Phase 6 HTTP copilot boundaries: auth, passive status, CSRF, foreign works
     copilotOptions: { url: fixtureUrl, model: 'fixture-ollama:3b' },
     logger: () => {}
   });
-  t.after(() => cfgSrv.close());
+  cleanup.defer(() => cfgSrv.close());
 
   await cfgSrv.auth.createAccount({ username: 'alice', password: 'Alice-Copilot-Pass-1!' });
   const jarCfg = createCookieJar(cfgSrv.port);
@@ -592,7 +619,8 @@ test('Phase 6 HTTP copilot boundaries: auth, passive status, CSRF, foreign works
 });
 
 test('Phase 8B C4 & C9 regressions: Permissions-Policy, SVG CSP, and If-Match expectedRevision fallback on PUT', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'headers-ifmatch.sqlite');
   const instance = await startLocalServer({
     port: 0,
@@ -601,7 +629,7 @@ test('Phase 8B C4 & C9 regressions: Permissions-Policy, SVG CSP, and If-Match ex
     logger: () => {}
   });
   const port = instance.port;
-  t.after(() => instance.close());
+  cleanup.defer(() => instance.close());
 
   const expectedPermissions = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
   const expectedSvgCsp = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
@@ -676,4 +704,49 @@ test('Phase 8B C4 & C9 regressions: Permissions-Policy, SVG CSP, and If-Match ex
   );
   assert.equal(putZero.status, 400);
   assert.equal(putZero.json.error.code, 'INVALID_REVISION');
+});
+
+test('Phase 8D lifecycle regression: server.close() closes idle keep-alive sockets promptly, is idempotent, and LIFO cleanup closes handles before unlink', async (t) => {
+  const events = [];
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
+  cleanup.defer(() => events.push('dir-sentinel-before-unlink'));
+
+  const dbPath = path.join(dir, 'lifecycle.sqlite');
+  const instance = await startLocalServer({
+    port: 0,
+    dbPath,
+    authOptions: { scryptParams: FAST_SCRYPT },
+    logger: () => {}
+  });
+  cleanup.defer(async () => {
+    await instance.close();
+    events.push('server-and-store-closed');
+  });
+
+  // Issue a keep-alive HTTP/1.1 request so an idle socket remains pooled on the server
+  const keepAliveAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 60000 });
+  cleanup.defer(() => keepAliveAgent.destroy());
+  const res = await new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: '127.0.0.1', port: instance.port, path: '/api/v1/health', agent: keepAliveAgent },
+      (r) => {
+        r.resume();
+        r.on('end', () => resolve(r.statusCode));
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(res, 200);
+
+  // Closing the server must not hang for keepAliveTimeout (5000ms) and must be idempotent
+  const t0 = Date.now();
+  await Promise.all([instance.close(), instance.close()]);
+  const elapsedMs = Date.now() - t0;
+  assert.ok(elapsedMs < 2000, `Expected prompt server shutdown with idle keep-alive socket, got ${elapsedMs}ms`);
+
+  // Verify SQLite store was actually closed by instance.close() before temp directory removal
+  assert.throws(() => instance.store._ensureOpen(), /closed/i);
+  assert.equal(events.length, 0, 'LIFO cleanup hooks run in t.after after assertions');
 });

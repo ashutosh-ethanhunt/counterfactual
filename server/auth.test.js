@@ -19,10 +19,30 @@ const {
 
 const FAST_SCRYPT = { N: 1024, r: 8, p: 1, keylen: 32, maxmem: 16 * 1024 * 1024 };
 
-function makeTempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-auth-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function createCleanup(t) {
+  const stack = [];
+  t.after(async () => {
+    const errors = [];
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      try {
+        await stack[i]();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'Multiple test cleanup errors');
+  });
+  return {
+    defer(fn) {
+      stack.push(fn);
+    },
+    tempDir() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-phase5b-auth-'));
+      stack.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+      return dir;
+    }
+  };
 }
 
 test('default hashPassword uses OWASP scrypt N=32768, r=8, p=3 with unique salts and versioned format', async () => {
@@ -45,10 +65,11 @@ test('default hashPassword uses OWASP scrypt N=32768, r=8, p=3 with unique salts
 });
 
 test('AuthService account provisioning, canonical uniqueness, password reset revocation, and disabled accounts', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'auth.sqlite');
   const store = openWorkspaceStore({ dbPath });
-  t.after(() => store.close());
+  cleanup.defer(() => store.close());
 
   const auth = createAuthService(store, { scryptParams: FAST_SCRYPT });
 
@@ -81,8 +102,12 @@ test('AuthService account provisioning, canonical uniqueness, password reset rev
   assert.ok(loginRes.csrfToken.length === 64);
 
   const rawDb = new DatabaseSync(dbPath, { readOnly: true });
-  const sessRow = rawDb.prepare('SELECT token_hash FROM sessions WHERE account_id = ?').get(alice.id);
-  rawDb.close();
+  let sessRow;
+  try {
+    sessRow = rawDb.prepare('SELECT token_hash FROM sessions WHERE account_id = ?').get(alice.id);
+  } finally {
+    rawDb.close();
+  }
   assert.ok(sessRow && sessRow.token_hash);
   assert.notEqual(sessRow.token_hash, loginRes.token, 'Raw session token must never be stored in SQLite');
 
@@ -108,10 +133,11 @@ test('AuthService account provisioning, canonical uniqueness, password reset rev
 });
 
 test('AuthService enforces idle and absolute expiry, passive session checks, session rotation, throttling, and bounded pruning', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'sess.sqlite');
   const store = openWorkspaceStore({ dbPath });
-  t.after(() => store.close());
+  cleanup.defer(() => store.close());
 
   let fakeNow = Date.parse('2026-12-28T10:00:00.000Z');
   const auth = createAuthService(store, {
@@ -174,8 +200,12 @@ test('AuthService enforces idle and absolute expiry, passive session checks, ses
   const pruned = auth.pruneExpiredSessions(10);
   assert.equal(pruned, 1);
   const remainDb = new DatabaseSync(dbPath, { readOnly: true });
-  const remainCount = remainDb.prepare('SELECT COUNT(*) AS c FROM sessions').get().c;
-  remainDb.close();
+  let remainCount;
+  try {
+    remainCount = remainDb.prepare('SELECT COUNT(*) AS c FROM sessions').get().c;
+  } finally {
+    remainDb.close();
+  }
   assert.equal(remainCount, 0);
 
   // Throttling triggers 429 after maxPerUserFailures
@@ -193,7 +223,8 @@ test('AuthService enforces idle and absolute expiry, passive session checks, ses
 
 test('Operator CLI rejects --password flags, provisions via --password-stdin, and static-offline builder exports only 26 allowlisted assets', (t) => {
   const { spawnSync } = require('node:child_process');
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'cli.sqlite');
   const staticOut = path.join(dir, 'static-dist');
   const rootDir = path.resolve(__dirname, '..');
@@ -238,10 +269,11 @@ test('Operator CLI rejects --password flags, provisions via --password-stdin, an
 });
 
 test('AuthService closes scrypt-vs-reset/disable TOCTOU race and enforces bounded throttle map eviction', async (t) => {
-  const dir = makeTempDir(t);
+  const cleanup = createCleanup(t);
+  const dir = cleanup.tempDir();
   const dbPath = path.join(dir, 'race.sqlite');
   const store = openWorkspaceStore({ dbPath });
-  t.after(() => store.close());
+  cleanup.defer(() => store.close());
 
   // Use real OWASP scrypt latency (~180ms) so disableAccount/resetPassword runs mid-authenticate()
   const auth = createAuthService(store, {
@@ -264,8 +296,12 @@ test('AuthService closes scrypt-vs-reset/disable TOCTOU race and enforces bounde
 
   // Verify zero sessions were inserted for the disabled account
   const rawDb = new DatabaseSync(dbPath, { readOnly: true });
-  const count = rawDb.prepare('SELECT COUNT(*) AS c FROM sessions').get().c;
-  rawDb.close();
+  let count;
+  try {
+    count = rawDb.prepare('SELECT COUNT(*) AS c FROM sessions').get().c;
+  } finally {
+    rawDb.close();
+  }
   assert.equal(count, 0);
 
   // Bounded throttle key map must never exceed maxThrottleKeys (3) even across 6 distinct unknown usernames

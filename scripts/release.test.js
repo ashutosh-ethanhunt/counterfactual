@@ -12,7 +12,7 @@ const BUILD_SCRIPT = path.join(ROOT, 'scripts', 'build-static-offline.mjs');
 
 function makeTempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-p8a-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -119,6 +119,14 @@ test('Phase 8A CI template and .gitignore stay scoped to Counterfactual with zer
   for (const pat of ['data/', 'backups/', 'dist-static/', '.orchestration/', '*.sqlite', '.env']) {
     assert.ok(gi.includes(pat), `.gitignore must exclude ${pat}`);
   }
+
+  // Phase 8D: test runner retains a strict bounded timeout and explicit heap cap (no infinite hang)
+  const runnerSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'run-tests.mjs'), 'utf8');
+  const timeoutMatch = runnerSrc.match(/--test-timeout=(\d+)/);
+  assert.ok(timeoutMatch, 'run-tests.mjs must retain a bounded --test-timeout default');
+  const timeoutMs = Number(timeoutMatch[1]);
+  assert.ok(timeoutMs >= 15000 && timeoutMs <= 60000, `Bounded runner timeout out of range: ${timeoutMs}ms`);
+  assert.match(runnerSrc, /--max-old-space-size=512/);
 });
 
 test('Phase 8B C5 & C10 regressions: .gitattributes LF policy, Windows CRLF index.html hash determinism, and TAP parser', async (t) => {

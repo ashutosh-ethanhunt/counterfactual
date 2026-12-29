@@ -145,6 +145,7 @@ async function runStaticSmokeWithDecoyHealth(artifactDir) {
       cspVerified: rootRes.headers.get('content-security-policy') === manifest.securityHeaders.contentSecurityPolicy
     };
   } finally {
+    if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
     await new Promise((resolve) => server.close(resolve));
   }
 }
@@ -324,7 +325,7 @@ async function main() {
     };
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
 
