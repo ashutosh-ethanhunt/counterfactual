@@ -2,7 +2,9 @@
 
 A graph-first analytical workspace for causal business decisions. Counterfactual separates causal assumptions, observational identification, constrained multi-lever optimization, fixed-horizon experiment design, and deterministic decision briefs inside a zero-dependency JavaScript application.
 
-> **Release Candidate (`0.8.0-rc.1`):** Public static portfolio release; the hosted demo URL is pending deployment verification. The authenticated local workstation track is strictly loopback-only (`127.0.0.1`). This is not a production multi-tenant hosted service.
+> **Release Candidate (`0.8.0-rc.1`):** [Open the live public demo](https://counterfactual-gray.vercel.app/). The authenticated local workstation track is strictly loopback-only (`127.0.0.1`). This is not a production multi-tenant hosted service.
+>
+> **Deployment verification (29 December 2026):** All 27 hosted artifact files and the root response matched the accepted SHA-256 manifest and required security headers, including SVG-specific CSP and HTTPS HSTS. All 11 tested private/server paths returned 404. The four main views loaded and dark theme switching worked in an isolated browser; Learn's final live click was interrupted by local workspace disconnect. The independent pre-launch Chrome suite passed. Remote CI and manual cross-browser/assistive-tech/physical-device QA remain separate. Production deployment: `dpl_FzekPBmUMjnrG8bDGpa2YA1oAV2f` (Hobby, no paid services enabled). For rollback, redeploy this exact verified artifact; if the initial release must be withdrawn, pause or remove its public alias in the dedicated Vercel project. There is no prior production version.
 
 ## Three Distinct Runtime & Release Tracks
 
