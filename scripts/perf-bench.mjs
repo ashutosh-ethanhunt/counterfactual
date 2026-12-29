@@ -310,9 +310,10 @@ async function runChromeBenchmark(staticDir) {
       await tab.closeTab();
     }
   } finally {
-    if (chrome) chrome.close();
+    if (chrome) await chrome.close();
+    if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(profileDir, { recursive: true, force: true });
+    fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -478,7 +479,7 @@ async function main() {
 
     browserBench = await runChromeBenchmark(staticDir);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
   const report = {

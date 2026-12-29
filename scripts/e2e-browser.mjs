@@ -75,6 +75,13 @@ export async function launchChrome(chromePath, userDataDir) {
 
   const proc = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderrBuf = '';
+  let exited = false;
+  const exitPromise = new Promise((resolve) => {
+    proc.once('exit', () => {
+      exited = true;
+      resolve();
+    });
+  });
 
   const port = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -101,15 +108,26 @@ export async function launchChrome(chromePath, userDataDir) {
   const versionRes = await fetch(`http://127.0.0.1:${port}/json/version`);
   const versionInfo = await versionRes.json();
 
-  let killed = false;
+  let closePromise = null;
   function close() {
-    if (killed) return;
-    killed = true;
-    try {
-      proc.kill('SIGKILL');
-    } catch (_err) {
-      // already dead
-    }
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      if (!exited) {
+        try {
+          proc.kill('SIGKILL');
+        } catch (_err) {
+          // already dead
+        }
+        await Promise.race([
+          exitPromise,
+          new Promise((resolve) => {
+            const t = setTimeout(resolve, 2000);
+            if (typeof t.unref === 'function') t.unref();
+          })
+        ]);
+      }
+    })();
+    return closePromise;
   }
 
   return {
@@ -368,7 +386,10 @@ async function startStaticDecoyServer(artifactDir) {
   return {
     origin: `http://127.0.0.1:${port}`,
     getDecoyApiHits: () => decoyApiHits,
-    close: () => new Promise((resolve) => server.close(resolve))
+    close: () => new Promise((resolve) => {
+      server.close(resolve);
+      if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+    })
   };
 }
 
@@ -990,13 +1011,8 @@ export async function runBrowserE2E() {
       consoleExceptions: allExceptions.length
     };
   } finally {
-    if (chrome) chrome.close();
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    } catch (_cleanupErr) {
-      // Best-effort cleanup if OS holds a transient lock after Chrome SIGKILL.
-    }
+    if (chrome) await chrome.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

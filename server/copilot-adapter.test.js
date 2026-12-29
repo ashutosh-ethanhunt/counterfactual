@@ -27,7 +27,10 @@ async function startFixtureServer(handler) {
   return {
     port,
     url: 'http://127.0.0.1:' + port,
-    close: () => new Promise((resolve) => srv.close(resolve))
+    close: () => new Promise((resolve) => {
+      srv.close(resolve);
+      if (typeof srv.closeIdleConnections === 'function') srv.closeIdleConnections();
+    })
   };
 }
 
