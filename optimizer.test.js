@@ -801,3 +801,276 @@ test('browser UMD bundle exports CausalOptimizer and delegates to CausalDataset.
   assert.equal(out.fpBefore, out.fpAfter);
 });
 
+test('Phase 8E optimizer.js validation guards: range/step, duplicate/unknown vars, budget_sum weights/bounds, and invalid model/config', () => {
+  const model = Store.createSeedModelV1();
+
+  // Invalid models & unknown reference scenario
+  assert.equal(Optimizer.optimizeInterventions(null, {}).ok, false);
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    referenceScenarioId: 'missing_ref',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }]
+  }).code, 'UNKNOWN_REFERENCE_SCENARIO');
+
+  // Grid spec validation errors: ambiguous, missing, empty, non-finite, invalid range/step, duplicate, unknown, role, cap
+  const badGrids = [
+    { spec: { nodeId: 'ads', values: [0, 1], min: 0, max: 1, step: 1 }, code: 'AMBIGUOUS_GRID_SPEC' },
+    { spec: { nodeId: 'ads' }, code: 'INVALID_GRID_SPEC' },
+    { spec: { nodeId: 'ads', values: [] }, code: 'EMPTY_CANDIDATE_VALUES' },
+    { spec: { nodeId: 'ads', values: [0, NaN] }, code: 'INVALID_CANDIDATE_VALUE' },
+    { spec: { nodeId: 'ads', min: 10, max: 2, step: 1 }, code: 'INVALID_RANGE' },
+    { spec: { nodeId: 'ads', min: NaN, max: 2, step: 1 }, code: 'INVALID_RANGE' },
+    { spec: { nodeId: 'ads', min: 0, max: 5, step: 0 }, code: 'INVALID_STEP' },
+    { spec: { nodeId: 'ads', min: 5, max: 5, step: -1 }, code: 'INVALID_STEP' },
+    { spec: { nodeId: 'missing_var', values: [0, 1] }, code: 'UNKNOWN_NODE' },
+    { spec: { nodeId: 'season', values: [0, 1] }, code: 'INVALID_DECISION_ROLE' },
+    { spec: { nodeId: 'revenue', values: [0, 1] }, code: 'INVALID_DECISION_ROLE' }
+  ];
+  for (const tc of badGrids) {
+    const res = Optimizer.optimizeInterventions(model, {
+      objectiveNodeId: 'profit',
+      direction: 'maximize',
+      decisionVariables: [tc.spec]
+    });
+    assert.equal(res.ok, false, `Expected ${tc.code} for ${JSON.stringify(tc.spec)}`);
+    assert.equal(res.code, tc.code);
+  }
+
+  // Degenerate single-point range (min === max) and maxCombinations cap
+  const singlePt = Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', min: 5, max: 5 }]
+  });
+  assert.equal(singlePt.ok, true);
+  assert.equal(singlePt.counts.total, 1);
+
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    maxCombinations: 0,
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }]
+  }).code, 'INVALID_MAX_COMBINATIONS');
+
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }, { nodeId: 'ads', values: [1, 2] }]
+  }).code, 'DUPLICATE_DECISION_VARIABLE');
+
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: []
+  }).code, 'EMPTY_DECISION_VARIABLES');
+
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    maxCombinations: 2,
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5, 10] }]
+  }).code, 'COMBINATION_CAP_EXCEEDED');
+
+  // Constraint validation errors: variable_bound & budget_sum
+  const badConstraints = [
+    { c: 'not-an-object', code: 'INVALID_CONSTRAINT' },
+    { c: { type: 'variable_bound', nodeId: 'nope', op: '>=', value: 0 }, code: 'UNKNOWN_CONSTRAINT_NODE' },
+    { c: { type: 'variable_bound', nodeId: 'revenue', op: '!=', value: 0 }, code: 'INVALID_CONSTRAINT_OP' },
+    { c: { type: 'variable_bound', nodeId: 'revenue', op: '>=', value: NaN }, code: 'INVALID_CONSTRAINT_VALUE' },
+    { c: { type: 'budget_sum', nodeIds: [], max: 10 }, code: 'INVALID_BUDGET_CONSTRAINT' },
+    { c: { type: 'budget_sum', nodeIds: ['nope'], max: 10 }, code: 'UNKNOWN_CONSTRAINT_NODE' },
+    { c: { type: 'budget_sum', nodeIds: ['ads', 'ads'], max: 10 }, code: 'DUPLICATE_CONSTRAINT_NODE' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'] }, code: 'INVALID_BUDGET_CONSTRAINT' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], min: NaN }, code: 'INVALID_CONSTRAINT_VALUE' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], max: Infinity }, code: 'INVALID_CONSTRAINT_VALUE' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], min: 10, max: 5 }, code: 'INVALID_BUDGET_CONSTRAINT' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], unit: '%', max: 10 }, code: 'UNLIKE_UNITS_CONSTRAINT' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], weights: 'bad', max: 10 }, code: 'INVALID_CONSTRAINT_WEIGHTS' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], weights: { ads: 1, extra: 2 }, max: 10 }, code: 'INVALID_CONSTRAINT_WEIGHTS' },
+    { c: { type: 'budget_sum', nodeIds: ['ads'], weights: { ads: NaN }, max: 10 }, code: 'INVALID_CONSTRAINT_WEIGHTS' }
+  ];
+  for (const tc of badConstraints) {
+    const res = Optimizer.optimizeInterventions(model, {
+      objectiveNodeId: 'profit',
+      direction: 'maximize',
+      decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+      constraints: [tc.c]
+    });
+    assert.equal(res.ok, false, `Expected ${tc.code} for constraint ${JSON.stringify(tc.c)}`);
+    assert.equal(res.code, tc.code);
+  }
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    constraints: 'not-an-array'
+  }).code, 'INVALID_CONSTRAINTS');
+
+  // Range grid with floating step rounding + computeOptimizerFingerprint error guard
+  const floatRange = Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'minimize',
+    decisionVariables: [{ nodeId: 'ads', min: 0.1, max: 0.3, step: 0.1 }]
+  });
+  assert.equal(floatRange.ok, true);
+  assert.equal(floatRange.counts.total, 3);
+  assert.throws(() => Optimizer.computeOptimizerFingerprint(null, {}));
+
+  // Invalid config, objective, direction, tolerance, topK, fixedOverrides, unknown constraint type
+  assert.equal(Optimizer.optimizeInterventions(model, null).code, 'INVALID_CONFIG');
+  assert.equal(Optimizer.optimizeInterventions(model, { objectiveNodeId: 'nope', direction: 'maximize' }).code, 'INVALID_OBJECTIVE');
+  assert.equal(Optimizer.optimizeInterventions(model, { objectiveNodeId: 'profit', direction: 'sideways' }).code, 'INVALID_DIRECTION');
+  assert.equal(Optimizer.optimizeInterventions(model, { objectiveNodeId: 'profit', direction: 'maximize', tolerance: -1 }).code, 'INVALID_TOLERANCE');
+  assert.equal(Optimizer.optimizeInterventions(model, { objectiveNodeId: 'profit', direction: 'maximize', topK: 0 }).code, 'INVALID_TOP_K');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    fixedOverrides: 'bad'
+  }).code, 'INVALID_FIXED_OVERRIDES');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    fixedOverrides: { nope: 1 }
+  }).code, 'UNKNOWN_FIXED_OVERRIDE_NODE');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    fixedOverrides: { revenue: 100 }
+  }).code, 'INVALID_FIXED_OVERRIDE_ROLE');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    fixedOverrides: { ads: 5 }
+  }).code, 'FIXED_DECISION_OVERLAP');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    fixedOverrides: { season: 'bad' }
+  }).code, 'INVALID_FIXED_OVERRIDE_VALUE');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }],
+    constraints: [{ type: 'magic_constraint' }]
+  }).code, 'UNKNOWN_CONSTRAINT_TYPE');
+
+  // Mixed infeasible sweep (some domain-invalid, some constraint-failed)
+  const mixedInfeas = Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [-5, 0] }],
+    constraints: [{ type: 'variable_bound', nodeId: 'revenue', op: '>=', value: 9999 }]
+  });
+  assert.equal(mixedInfeas.ok, true);
+  assert.equal(mixedInfeas.feasible, false);
+  assert.equal(mixedInfeas.counts.domainInvalid, 1);
+  assert.equal(mixedInfeas.counts.constraintFailed, 1);
+  assert.match(mixedInfeas.reason, /failed constraints.*invalid domain/);
+
+  // Reference evaluation failure when reference scenario violates log domain
+  const badRefModel = Engine.clone(model);
+  badRefModel.scenarios[0].overrides.ads = { mode: 'do', value: -10 };
+  assert.equal(Optimizer.optimizeInterventions(badRefModel, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }]
+  }).code, 'REFERENCE_EVALUATION_FAILED');
+
+  // buildScenarioFromRecommendation & isResultStale guards
+  assert.throws(() => Optimizer.buildScenarioFromRecommendation(null, mixedInfeas, 'X'));
+  assert.throws(() => Optimizer.buildScenarioFromRecommendation(model, mixedInfeas, 'X'));
+  assert.equal(Optimizer.isResultStale(model, {}, null), true);
+  assert.equal(Optimizer.isResultStale(model, {}, { fingerprint: 123 }), true);
+
+  // Pure-JS internal SHA-256 fallback (no CausalDataset, Unicode/₹/emoji input) matches node:crypto exactly
+  const crypto = require('node:crypto');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const optSrc = fs.readFileSync(path.join(__dirname, 'optimizer.js'), 'utf8');
+  const engSrc = fs.readFileSync(path.join(__dirname, 'engine.js'), 'utf8');
+  const ctxNoDs = vm.createContext({});
+  vm.runInContext('this.globalThis = this;', ctxNoDs);
+  vm.runInContext(engSrc, ctxNoDs, { filename: 'engine.js' });
+  vm.runInContext(optSrc, ctxNoDs, { filename: 'optimizer.js' });
+  const sampleUnicode = '₹ Cr café 🚀 counterfactual-digest';
+  const pureHex = vm.runInContext(`CausalOptimizer.sha256Hex(${JSON.stringify(sampleUnicode)})`, ctxNoDs);
+  const nodeHex = crypto.createHash('sha256').update(sampleUnicode, 'utf8').digest('hex');
+  assert.equal(pureHex, nodeHex);
+
+  // Scientific-notation step rounding & legacy scenario.values reference fallback
+  const sciRange = Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', min: 1e-5, max: 3e-5, step: 1e-5 }]
+  });
+  assert.equal(sciRange.ok, true);
+  assert.equal(sciRange.counts.total, 3);
+
+  const legacyRefModel = {
+    nodes: [
+      { id: 'x', name: 'X', role: 'intervention', unit: 'u', base: 0 },
+      { id: 'y', name: 'Y', role: 'objective', unit: 'u', base: 10 }
+    ],
+    edges: [{ id: 'e1', from: 'x', to: 'y', transform: 'linear', coefficient: 2 }],
+    scenarios: [{ id: 'base', name: 'Base', values: { x: 3 } }]
+  };
+  const legacyRes = Optimizer.optimizeInterventions(legacyRefModel, {
+    objectiveNodeId: 'y',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'x', values: [0, 5] }]
+  });
+  assert.equal(legacyRes.ok, true);
+  assertClose(legacyRes.referenceObjectiveValue, 10, 1e-12);
+
+  // Additional utility guards: duplicate node ID in model, non-object node, invalid fixed override inside buildScenarioFromRecommendation, and fallback reference when scenarios omitted
+  assert.equal(Optimizer.optimizeInterventions({ nodes: [null], edges: [] }, { objectiveNodeId: 'x', direction: 'maximize', decisionVariables: [] }).code, 'INVALID_MODEL');
+  assert.equal(Optimizer.optimizeInterventions({
+    nodes: [{ id: 'x', name: 'X', role: 'intervention', unit: 'u', base: 0 }, { id: 'x', name: 'X2', role: 'outcome', unit: 'u', base: 0 }],
+    edges: []
+  }, { objectiveNodeId: 'x', direction: 'maximize', decisionVariables: [] }).code, 'INVALID_MODEL');
+
+  const noScenModel = {
+    nodes: [
+      { id: 'x', name: 'X', role: 'intervention', unit: 'u', base: 0 },
+      { id: 'y', name: 'Y', role: 'objective', unit: 'u', base: 5 }
+    ],
+    edges: [{ id: 'e1', from: 'x', to: 'y', transform: 'linear', coefficient: 1 }]
+  };
+  const noScenRes = Optimizer.optimizeInterventions(noScenModel, {
+    objectiveNodeId: 'y',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'x', values: [0, 2] }]
+  });
+  assert.equal(noScenRes.ok, true);
+  assert.equal(noScenRes.referenceScenario.id, 'reference');
+  assert.equal(Optimizer.buildScenarioFromRecommendation(noScenModel, noScenRes, 'Plan').isReference, false);
+  assert.throws(() => Optimizer.buildScenarioFromRecommendation(noScenModel, { ...noScenRes, fixedOverrides: { x: 'bad' } }, 'Bad'));
+  assert.throws(() => Optimizer.buildScenarioFromRecommendation(noScenModel, { ...noScenRes, best: { decisionOverrides: { x: 'bad' } } }, 'Bad'));
+
+  // Reference scenario with prototype key rejected cleanly; huge step span triggers pre-materialization cap; non-finite tolerance rejected
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    referenceScenarioId: '__proto__',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 5] }]
+  }).code, 'UNKNOWN_REFERENCE_SCENARIO');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', min: 0, max: 1e308, step: 1e-300 }]
+  }).code, 'COMBINATION_CAP_EXCEEDED');
+  assert.equal(Optimizer.optimizeInterventions(model, {
+    objectiveNodeId: 'profit',
+    direction: 'maximize',
+    decisionVariables: [{ nodeId: 'ads', values: [0, 1] }],
+    constraints: [{ type: 'budget_sum', nodeIds: ['ads'], weights: JSON.parse('{"__proto__":{"a":1},"ads":1}'), max: 5 }]
+  }).code, 'INVALID_CONSTRAINT_WEIGHTS');
+});
+

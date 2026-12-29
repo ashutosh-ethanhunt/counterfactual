@@ -1092,3 +1092,541 @@ test('P2 Markdown Decision Brief export: deterministic, includes attribution/epi
   assert.doesNotMatch(empMd, /\u2014/);
   assert.doesNotMatch(unvMd, /\u2014/);
 });
+
+test('Phase 8E copilot-ui.js behavioral branches: null/empty, status states, badges, local_model_assisted, XSS escaping, and deduplication', () => {
+  // Null / non-object inputs render safe fallback messages without throwing
+  const emptyHtml = CopilotUI.renderDecisionBrief(null);
+  assert.match(emptyHtml, /Select a question mode/);
+  const emptyMd = CopilotUI.renderDecisionBriefMarkdown(null, null);
+  assert.match(emptyMd, /No Decision Brief is currently available/);
+
+  // local_model_assisted with provider model vs without provider model + blank snapshot/graphDigest
+  const assistedBrief = {
+    briefId: 'br-assisted-1',
+    mode: 'local_model_assisted',
+    modeLabel: 'Local model assisted',
+    templateId: 'tpl_experiment_itt_supported',
+    intent: 'explain_experiment',
+    headline: 'Randomized result <img src=x onerror=alert(1)> — check MDE',
+    summary: 'Summary with <script>alert(1)</script> and — em dash.',
+    fallback: true,
+    fallbackMessage: 'Model timed out; showing <b>deterministic</b> fallback — safe.',
+    stale: true,
+    citedEvidence: [
+      null,
+      {
+        ref: 'ev-01',
+        type: 'randomized_experiment_itt',
+        classification: 'Randomized experiment (ITT)',
+        title: 'RCT <b>lift</b>',
+        detail: 'Detail — clean',
+        freshness: 'stale',
+        unverified: true,
+        synthetic: true,
+        target: { view: 'experiment', sectionId: 'exp-results', selectNodeId: 'n1', selectEdgeId: 'e1' }
+      },
+      {
+        ref: 'ev-02',
+        type: 'empirical_estimate_conditional',
+        classification: 'Empirical (conditional)',
+        title: 'Backdoor est',
+        detail: 'Adjusted estimate',
+        freshness: 'missing',
+        target: { view: 'empirical' }
+      },
+      {
+        ref: 'ev-03',
+        type: 'descriptive_association_non_causal',
+        classification: 'Descriptive association',
+        title: 'Raw corr',
+        detail: 'Non-causal correlation',
+        target: {}
+      },
+      {
+        ref: 'ev-04',
+        type: 'blocked_or_insufficient',
+        classification: 'Blocked',
+        title: 'SRM failure',
+        detail: 'Do not ship',
+        target: null
+      },
+      {
+        ref: 'ev-05',
+        type: 'unknown_future_type',
+        title: 'Fallback type',
+        detail: 'Defaults to error badge'
+      }
+    ],
+    assumptions: ['', 'Unconfoundedness — assumed'],
+    qualifiers: [{ id: 'q1', text: 'Shared qualifier' }, null],
+    limitations: ['Shared qualifier', 'Unique limitation — caveat'],
+    nextActions: [
+      null,
+      { label: 'Open <script>exp</script>', reason: 'Inspect SRM — required', target: { view: 'experiment', sectionId: 'exp-srm', selectNodeId: 'n2', selectEdgeId: 'e2' } },
+      { label: 'Minimal action' }
+    ],
+    receipt: {
+      briefId: 'br-assisted-1',
+      mode: 'local_model_assisted',
+      templateId: 'tpl_experiment_itt_supported',
+      citedRefs: ['ev-01', 'ev-02'],
+      provider: { model: 'llama3.2:3b' },
+      privacyNote: 'In-memory receipt — never stored.'
+    }
+  };
+
+  // Markdown with provider model, stale, all tags, deduplicated qualifiers/limitations
+  const mdAssisted = CopilotUI.renderDecisionBriefMarkdown(assistedBrief, null, {
+    workspaceTitle: '  ',
+    isPracticeSandbox: false
+  });
+  assert.match(mdAssisted, /\*\*Workspace:\*\* Untitled workspace/);
+  assert.match(mdAssisted, /Local model assisted \(llama3\.2:3b, evidence rendered deterministically\)/);
+  assert.match(mdAssisted, /Freshness warning:/);
+  assert.match(mdAssisted, /\[Synthetic\]/);
+  assert.match(mdAssisted, /\[Stale\]/);
+  assert.match(mdAssisted, /\[Missing\]/);
+  assert.match(mdAssisted, /\[Unverified\]/);
+  assert.match(mdAssisted, /\[Blocked\]/);
+  assert.match(mdAssisted, /\[Non-causal\]/);
+  assert.equal((mdAssisted.match(/Shared qualifier/g) || []).length, 1, 'Duplicate qualifier/limitation must be deduplicated');
+  assert.doesNotMatch(mdAssisted, /\u2014/);
+
+  // Markdown local_model_assisted without provider.model + empty citedEvidence/assumptions/limitations/nextActions
+  const mdMinimal = CopilotUI.renderDecisionBriefMarkdown({
+    mode: 'local_model_assisted',
+    citedEvidence: [],
+    assumptions: [],
+    qualifiers: [],
+    limitations: [],
+    nextActions: []
+  }, { activeScenarioName: 'Plan A', referenceScenarioName: 'Base', fingerprint: 'abc123', graphDigest: 'def456' });
+  assert.match(mdMinimal, /Local model assisted \(evidence rendered deterministically\)/);
+  assert.match(mdMinimal, /No evidence items cited/);
+  assert.match(mdMinimal, /None recorded for the cited evidence/);
+  assert.match(mdMinimal, /Inspect model assumptions and scenario sensitivities/);
+
+  // HTML: loading + error + configured modelStatus + previewPayload + strict XSS escaping
+  const htmlConfigured = CopilotUI.renderDecisionBrief(assistedBrief, {
+    serverAuthenticated: true,
+    loading: true,
+    error: 'Request <script>boom()</script> failed',
+    modelStatus: { configured: true, label: 'Local model ready', note: 'Connected on loopback.' },
+    previewPayload: { refs: ['ev-01'], note: '<img src=x onerror=alert(2)>' }
+  });
+  assert.match(htmlConfigured, /id="copilot-stale-banner"/);
+  assert.match(htmlConfigured, /id="copilot-error"/);
+  assert.match(htmlConfigured, /id="copilot-cancel-model"/);
+  assert.match(htmlConfigured, /id="copilot-run-model"[^>]*disabled/);
+  assert.match(htmlConfigured, /id="copilot-preview-details"/);
+  assert.match(htmlConfigured, /id="copilot-preview-json"/);
+  assert.match(htmlConfigured, /dec-badge-ok/);
+  assert.match(htmlConfigured, /dec-badge-warn/);
+  assert.match(htmlConfigured, /dec-badge-error/);
+  assert.match(htmlConfigured, /dec-badge-neutral/);
+  assert.match(htmlConfigured, /data-copilot-jump-section="exp-results"/);
+  assert.match(htmlConfigured, /data-copilot-jump-node="n1"/);
+  assert.match(htmlConfigured, /data-copilot-jump-edge="e1"/);
+  assert.equal(htmlConfigured.includes('<script>'), false, 'HTML output must escape <script>');
+  assert.equal(htmlConfigured.includes('<img src=x'), false, 'HTML output must escape <img src=x');
+  assert.doesNotMatch(htmlConfigured, /\u2014/);
+
+  // HTML: authenticated but disconnected/unconfigured modelStatus (default label/note) + empty cited/assumptions/limits/actions
+  const htmlDisconnected = CopilotUI.renderDecisionBrief({
+    briefId: 'br-empty',
+    mode: 'evidence_only',
+    templateId: 'tpl_empty',
+    headline: 'Minimal brief',
+    summary: 'Nothing cited.',
+    snapshotFingerprint: '',
+    citedEvidence: [],
+    assumptions: [],
+    qualifiers: [],
+    limitations: [],
+    nextActions: []
+  }, {
+    serverAuthenticated: true,
+    modelStatus: { configured: false }
+  });
+  assert.match(htmlDisconnected, /Local model not connected/);
+  assert.match(htmlDisconnected, /COUNTERFACTUAL_LOCAL_MODEL_URL/);
+  assert.match(htmlDisconnected, /No evidence items cited/);
+  assert.equal(htmlDisconnected.includes('id="copilot-run-model"'), false);
+  assert.match(htmlDisconnected, /N\/A/);
+});
+
+test('Phase 8E copilot-evidence.js strict validator branches: payload schema/enum/ref guards and model response rejections', () => {
+  const model = WS.createSeedModelV1();
+  const snap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'campaign',
+    selection: { kind: 'node', id: 'profit' }
+  });
+  const basePayload = Copilot.buildModelPayload(snap, 'explain_selection');
+  assert.equal(Copilot.validateModelPayload(basePayload).ok, true);
+
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+
+  // Payload structural & security rejections
+  assert.equal(Copilot.validateModelPayload(null).ok, false);
+  const withProto = JSON.parse('{"__proto__":{"x":1}}');
+  assert.equal(Copilot.validateModelPayload(withProto).code, 'UNSUPPORTED_FIELD');
+  const badTopKey = clone(basePayload); badTopKey.extraField = 1;
+  assert.equal(Copilot.validateModelPayload(badTopKey).code, 'UNSUPPORTED_FIELD');
+  const badVer = clone(basePayload); badVer.schemaVersion = 99;
+  assert.equal(Copilot.validateModelPayload(badVer).ok, false);
+  const badIntent = clone(basePayload); badIntent.intent = 'write_essay';
+  assert.equal(Copilot.validateModelPayload(badIntent).ok, false);
+  const badFp = clone(basePayload); badFp.snapshotFingerprint = 'not-sha256';
+  assert.equal(Copilot.validateModelPayload(badFp).ok, false);
+  const badSelKind = clone(basePayload); badSelKind.selectionKind = 'graph';
+  assert.equal(Copilot.validateModelPayload(badSelKind).ok, false);
+  const badSelNone = clone(basePayload); badSelNone.selectionKind = 'none'; badSelNone.selectionRef = 'n-01';
+  assert.equal(Copilot.validateModelPayload(badSelNone).ok, false);
+  const badSelRef = clone(basePayload); badSelRef.selectionRef = 'profit';
+  assert.equal(Copilot.validateModelPayload(badSelRef).ok, false);
+  const emptyItems = clone(basePayload); emptyItems.evidenceItems = [];
+  assert.equal(Copilot.validateModelPayload(emptyItems).ok, false);
+
+  // Evidence item field & enum rejections
+  const itemBadCases = [
+    (p) => { p.evidenceItems[0] = null; },
+    (p) => { p.evidenceItems[0].note = 'secret'; },
+    (p) => { p.evidenceItems[0].ref = 'bad'; },
+    (p) => { p.evidenceItems[0].type = 'made_up'; },
+    (p) => { p.evidenceItems[0].source = 'made_up'; },
+    (p) => { p.evidenceItems[0].freshness = 'maybe'; },
+    (p) => { p.evidenceItems[0].subjectRef = 'raw_node_name'; },
+    (p) => { p.evidenceItems[0].role = 'wizard'; },
+    (p) => { p.evidenceItems[0].transform = 'sigmoid'; },
+    (p) => { p.evidenceItems[0].strength = 'absolute'; },
+    (p) => { p.evidenceItems[0].unverified = 'no'; },
+    (p) => { p.evidenceItems[0].flagCodes = ['not_a_flag']; },
+    (p) => { p.evidenceItems[0].flagCodes = 'not-array'; },
+    (p) => { p.evidenceItems[0].metrics = 'bad'; },
+    (p) => { p.evidenceItems[0].metrics = { rogueMetric: 1 }; },
+    (p) => { p.evidenceItems[0].metrics = { delta: null }; },
+    (p) => { p.allowedTemplates = []; },
+    (p) => { p.allowedTemplates = ['tpl_invented']; },
+    (p) => { p.allowedActions = ['act_invented']; },
+    (p) => { p.allowedActions = 'bad'; },
+    (p) => { p.allowedQualifiers = ['qual_invented']; },
+    (p) => { p.allowedQualifiers = 'bad'; }
+  ];
+  for (const mutate of itemBadCases) {
+    const copy = clone(basePayload);
+    mutate(copy);
+    assert.equal(Copilot.validateModelPayload(copy).ok, false);
+  }
+
+  // Model response validator rejections
+  const validSel = {
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'explain_selection',
+    templateId: basePayload.allowedTemplates[0],
+    citedRefs: [basePayload.evidenceItems[0].ref],
+    rankedActionIds: [],
+    qualifierIds: []
+  };
+  assert.equal(Copilot.validateModelResponse(null, snap, 'explain_selection').reason, 'MALFORMED_MODEL_RESPONSE');
+  assert.equal(Copilot.validateModelResponse(JSON.parse('{"__proto__":{"a":1}}'), snap, 'explain_selection').reason, 'FORBIDDEN_KEY');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, freeText: 'hallucination' }, snap, 'explain_selection').reason, 'UNEXPECTED_FIELD');
+  assert.equal(Copilot.validateModelResponse(validSel, snap, 'bad_intent').reason, 'UNSUPPORTED_INTENT');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, snapshotFingerprint: '0'.repeat(64) }, snap, 'explain_selection').reason, 'STALE_SNAPSHOT_MISMATCH');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, intent: 'explain_experiment' }, snap, 'explain_selection').reason, 'INTENT_MISMATCH');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, templateId: 'tpl_bad' }, snap, 'explain_selection').reason, 'UNSUPPORTED_TEMPLATE');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, citedRefs: [] }, snap, 'explain_selection').reason, 'INVALID_CITED_REFS');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, citedRefs: ['ev-99'] }, snap, 'explain_selection').reason, 'INVENTED_EVIDENCE_REF');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, rankedActionIds: 'bad' }, snap, 'explain_selection').reason, 'INVALID_ACTIONS');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, rankedActionIds: ['act_bad'] }, snap, 'explain_selection').reason, 'UNSUPPORTED_ACTION');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, qualifierIds: 'bad' }, snap, 'explain_selection').reason, 'INVALID_QUALIFIERS');
+  assert.equal(Copilot.validateModelResponse({ ...validSel, qualifierIds: ['qual_bad'] }, snap, 'explain_selection').reason, 'UNSUPPORTED_QUALIFIER');
+
+  // Epistemic contradiction & mandatory qualifier guards in validateModelResponse
+  const syntheticSnap = {
+    snapshotVersion: snap.snapshotVersion,
+    fingerprint: snap.fingerprint,
+    items: [
+      { ref: 'ev-01', type: Copilot.EVIDENCE_TYPES.ASSOCIATION, source: 'empirical', freshness: 'current', flagCodes: ['non_causal_association'], synthetic: true, unverified: false },
+      { ref: 'ev-02', type: Copilot.EVIDENCE_TYPES.STRUCTURAL, source: 'sensitivity', freshness: 'current', flagCodes: ['sensitivity_not_ci'], synthetic: false, unverified: true },
+      { ref: 'ev-03', type: Copilot.EVIDENCE_TYPES.BLOCKED, source: 'optimizer', freshness: 'current', flagCodes: ['infeasible_grid', 'bounded_grid_only'], synthetic: false, unverified: false },
+      { ref: 'ev-04', type: Copilot.EVIDENCE_TYPES.BLOCKED, source: 'experiment', freshness: 'current', flagCodes: ['srm_failed'], synthetic: false, unverified: false },
+      { ref: 'ev-05', type: Copilot.EVIDENCE_TYPES.EXPERIMENT_ITT, source: 'experiment', freshness: 'current', flagCodes: ['nonsignificant_ci_includes_zero'], synthetic: false, unverified: false }
+    ],
+    actions: [
+      { id: 'act_open_empirical' },
+      { id: 'act_open_optimizer' },
+      { id: 'act_open_experiments' },
+      { id: 'act_open_experiment_analysis' }
+    ]
+  };
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'interpret_empirical',
+    templateId: 'tpl_empirical_rct',
+    citedRefs: ['ev-01'],
+    rankedActionIds: [],
+    qualifierIds: ['qual_synthetic_demo', 'qual_non_causal_association']
+  }, syntheticSnap, 'interpret_empirical').reason, 'EPISTEMIC_CONTRADICTION');
+
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'interpret_empirical',
+    templateId: 'tpl_empirical_backdoor',
+    citedRefs: ['ev-01'],
+    rankedActionIds: [],
+    qualifierIds: ['qual_synthetic_demo', 'qual_non_causal_association']
+  }, syntheticSnap, 'interpret_empirical').reason, 'EPISTEMIC_CONTRADICTION');
+
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'explain_optimizer',
+    templateId: 'tpl_optimizer_feasible',
+    citedRefs: ['ev-03'],
+    rankedActionIds: [],
+    qualifierIds: ['qual_bounded_grid_only']
+  }, syntheticSnap, 'explain_optimizer').reason, 'EPISTEMIC_CONTRADICTION');
+
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'explain_experiment',
+    templateId: 'tpl_experiment_itt_supported',
+    citedRefs: ['ev-05'],
+    rankedActionIds: [],
+    qualifierIds: ['qual_nonsignificant_not_null']
+  }, syntheticSnap, 'explain_experiment').reason, 'EPISTEMIC_CONTRADICTION');
+
+  // Missing mandatory qualifiers for each required flag
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'explain_selection',
+    templateId: 'tpl_scenario_summary',
+    citedRefs: ['ev-02'],
+    rankedActionIds: [],
+    qualifierIds: []
+  }, syntheticSnap, 'explain_selection').reason, 'MISSING_REQUIRED_QUALIFIER');
+
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'explain_selection',
+    templateId: 'tpl_scenario_summary',
+    citedRefs: ['ev-01'],
+    rankedActionIds: [],
+    qualifierIds: ['qual_synthetic_demo']
+  }, syntheticSnap, 'explain_selection').reason, 'MISSING_REQUIRED_QUALIFIER');
+
+  assert.equal(Copilot.validateModelResponse({
+    snapshotFingerprint: snap.fingerprint,
+    intent: 'explain_optimizer',
+    templateId: 'tpl_optimizer_infeasible',
+    citedRefs: ['ev-03'],
+    rankedActionIds: [],
+    qualifierIds: []
+  }, syntheticSnap, 'explain_optimizer').reason, 'MISSING_REQUIRED_QUALIFIER');
+
+  // buildDecisionBrief across intents & templates (edge selection, invalid sensitivity, stale plan/analysis, next_action progression, fallbackReason)
+  const edgeSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    selection: { kind: 'edge', id: model.edges[0].id },
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', entries: [{ valid: false }] }, stale: false },
+    experimentSession: {
+      planResult: { ok: true, sizing: { nPerArm: 393, nTotal: 786, nTotalWithAttrition: 880 }, plan: { mde: 2, power: 0.8, primaryOutcome: 'Rev', outcomeUnit: 'USD' } },
+      analysisResult: {
+        ok: true,
+        decisionStatus: 'statistically_and_practically_significant',
+        planSummary: { primaryOutcome: 'Rev', outcomeUnit: 'USD' },
+        srm: { status: 'caution', pValue: 0.03 },
+        attrition: { severeAttritionFlag: true },
+        primary: { estimate: 4, se: 0.5, ci95: [3, 5], pValue: 0.0001, nTreated: 393, nControl: 393 },
+        significance: { statisticallySignificant: true, ciExceedsMde: true, practicallyMeaningfulPoint: true },
+        secondaryOutcomes: [{ name: 'Retention' }]
+      }
+    },
+    experimentPlanStale: true,
+    experimentAnalysisStale: true
+  });
+  for (const intent of ['explain_selection', 'challenge_assumptions', 'interpret_empirical', 'explain_optimizer', 'explain_experiment', 'next_action', 'unknown_intent']) {
+    const brief = Copilot.buildDecisionBrief(edgeSnap, intent, intent === 'unknown_intent' ? { fallbackReason: 'OFFLINE', fallbackMessage: 'Offline fallback' } : undefined);
+    assert.ok(brief.headline);
+    assert.ok(brief.templateId);
+  }
+
+  // Non-significant ITT + plan-only + next_action with missing sensitivity/empirical/experiment
+  const nonSigBrief = Copilot.buildDecisionBrief(Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    experimentSession: {
+      analysisResult: {
+        ok: true,
+        decisionStatus: 'inconclusive',
+        planSummary: { primaryOutcome: 'Rev', outcomeUnit: 'USD' },
+        srm: { status: 'ok', pValue: 0.7 },
+        primary: { estimate: 0.5, se: 1.0, ci95: [-1.5, 2.5], pValue: 0.6, nTreated: 100, nControl: 100 },
+        significance: { statisticallySignificant: false, ciExceedsMde: false, practicallyMeaningfulPoint: false }
+      }
+    }
+  }), 'explain_experiment');
+  assert.equal(nonSigBrief.templateId, 'tpl_experiment_itt_inconclusive');
+
+  const noEmpOptExpSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: false }
+  });
+  assert.equal(Copilot.buildDecisionBrief(noEmpOptExpSnap, 'next_action').templateId, 'tpl_next_map_empirical');
+  assert.equal(Copilot.buildDecisionBrief(noEmpOptExpSnap, 'explain_optimizer').templateId, 'tpl_optimizer_blocked_or_missing');
+  assert.equal(Copilot.buildDecisionBrief(noEmpOptExpSnap, 'explain_experiment').templateId, 'tpl_experiment_missing');
+
+  // buildModelPayload guard & buildDecisionBrief modelSelection rejection fallback
+  assert.throws(() => Copilot.buildModelPayload(null, 'explain_selection'));
+  const rejectedBrief = Copilot.buildDecisionBrief(snap, 'explain_selection', { modelSelection: { bad: true } });
+  assert.equal(rejectedBrief.fallback, true);
+  assert.equal(rejectedBrief.mode, 'evidence_only');
+
+  // Unobserved node selection + latent backdoor & mediator/collider coverage
+  const latentModel = JSON.parse(JSON.stringify(model));
+  latentModel.nodes.push({ id: 'u_latent', name: 'Hidden shock', role: 'context', unit: 'idx', base: 0, observed: false, bounds: null, note: '', provenance: { sourceType: 'assumption', citation: '', strength: 'low', rationale: '', updatedAt: null } });
+  latentModel.edges.push({ id: 'e_ua', from: 'u_latent', to: 'ads', transform: 'linear', coefficient: 1, bounds: null, note: '', provenance: { sourceType: 'assumption', citation: '', strength: 'low', rationale: '', updatedAt: null }, empiricalReceipt: null, assumptionSnapshot: null });
+  latentModel.edges.push({ id: 'e_ur', from: 'u_latent', to: 'revenue', transform: 'linear', coefficient: 1, bounds: null, note: '', provenance: { sourceType: 'assumption', citation: '', strength: 'low', rationale: '', updatedAt: null }, empiricalReceipt: null, assumptionSnapshot: null });
+  const latentSnap = Copilot.buildEvidenceSnapshot({ model: latentModel, activeScenarioId: 'reference', selection: { kind: 'node', id: 'u_latent' } });
+  const latentChallenge = Copilot.buildDecisionBrief(latentSnap, 'challenge_assumptions');
+  assert.equal(latentChallenge.templateId, 'tpl_identification_risk');
+
+  // next_action progression: stale (empirical/optimizer/experiment), missing sensitivity, missing experiment, all-fresh complete
+  const empSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: false },
+    empiricalSession: {
+      result: { ok: true, causalEligible: true, strategy: 'backdoor', estimate: 3, se: 0.5, ci95: [2, 4], pValue: 0.001, sampleSummary: { nTotal: 100, nTreated: 50, nControl: 50 }, units: { outcome: 'USD' }, estimand: { treatmentLabel: 'T', outcomeLabel: 'Y' } }
+    },
+    empiricalStale: true
+  });
+  assert.equal(Copilot.buildDecisionBrief(empSnap, 'next_action').templateId, 'tpl_next_refresh_stale');
+
+  const needExpSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: false },
+    empiricalSession: {
+      result: { ok: true, causalEligible: true, strategy: 'backdoor', estimate: 3, se: 0.5, ci95: [2, 4], pValue: 0.001, sampleSummary: { nTotal: 100, nTreated: 50, nControl: 50 }, units: { outcome: 'USD' }, estimand: { treatmentLabel: 'T', outcomeLabel: 'Y' } }
+    }
+  });
+  assert.equal(Copilot.buildDecisionBrief(needExpSnap, 'next_action').templateId, 'tpl_next_plan_experiment');
+
+  const allFreshSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: false },
+    empiricalSession: {
+      result: { ok: true, causalEligible: true, strategy: 'backdoor', estimate: 3, se: 0.5, ci95: [2, 4], pValue: 0.001, sampleSummary: { nTotal: 100, nTreated: 50, nControl: 50 }, units: { outcome: 'USD' }, estimand: { treatmentLabel: 'T', outcomeLabel: 'Y' } }
+    },
+    experimentSession: {
+      planResult: { ok: true, sizing: { nPerArm: 393, nTotal: 786 }, plan: { mde: 2, power: 0.8, primaryOutcome: 'Rev', outcomeUnit: 'USD' } }
+    }
+  });
+  assert.equal(Copilot.buildDecisionBrief(allFreshSnap, 'next_action').templateId, 'tpl_next_inspect_assumptions');
+
+  // Empty graph snapshot produces tpl_empty_graph
+  const emptySnap = Copilot.buildEvidenceSnapshot({ model: { schemaVersion: 1, nodes: [], edges: [], scenarios: [{ id: 'reference', name: 'Ref', isReference: true, overrides: {} }] }, activeScenarioId: 'reference' });
+  assert.equal(Copilot.buildDecisionBrief(emptySnap, 'explain_selection').templateId, 'tpl_empty_graph');
+
+  // next_action stale branches for sensitivity, optimizer, and experiment (via real snapshots)
+  const staleSensSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: true }
+  });
+  assert.equal(Copilot.buildDecisionBrief(staleSensSnap, 'next_action').templateId, 'tpl_next_refresh_stale');
+
+  const staleOptSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: false },
+    optimizerSession: { result: { ok: true, feasible: true, status: 'feasible', objectiveNodeId: 'profit', best: { objectiveValue: 40, decisionValues: { ads: 5 }, decisionOverrides: { ads: { mode: 'do', value: 5 } } }, counts: { total: 2, evaluated: 2, feasible: 2 } } },
+    optimizerStale: true
+  });
+  assert.equal(Copilot.buildDecisionBrief(staleOptSnap, 'next_action').templateId, 'tpl_next_refresh_stale');
+
+  const staleExpSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    sensitivityState: { result: { targetId: 'profit', targetName: 'Net contribution', baselineOutput: 38.8, entries: [{ valid: true, name: 'Ads', low: 35, high: 42 }] }, stale: false },
+    experimentSession: {
+      planResult: { ok: true, sizing: { nPerArm: 393, nTotal: 786 }, plan: { mde: 2, power: 0.8, primaryOutcome: 'Rev', outcomeUnit: 'USD' } }
+    },
+    experimentPlanStale: true
+  });
+  assert.equal(Copilot.buildDecisionBrief(staleExpSnap, 'next_action').templateId, 'tpl_next_refresh_stale');
+
+  // Empirical stale + positivity violation + missing sensitivity / empirical / experiment headlines
+  const empPosSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    empiricalSession: {
+      result: {
+        ok: false,
+        causalEligible: false,
+        errors: [{ message: 'Positivity violated' }],
+        descriptiveAssociation: { estimate: 4.5, se: 0.9, nTotal: 80 },
+        diagnostics: { overlap: { positivityViolated: true } },
+        sampleSummary: { nTotal: 80, nTreated: 40, nControl: 40 },
+        units: { outcome: 'USD' },
+        estimand: { treatmentLabel: 'T', outcomeLabel: 'Y' }
+      }
+    }
+  });
+  const empPosItem = empPosSnap.items.find((it) => it.source === 'empirical');
+  assert.ok(empPosItem.flagCodes.includes('positivity_violation'));
+  assert.equal(Copilot.buildDecisionBrief(empPosSnap, 'interpret_empirical').templateId, 'tpl_empirical_non_causal');
+
+  // Stale experiment plan-only & empirical missing template
+  const planOnlySnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    experimentSession: {
+      planResult: { ok: true, sizing: { nPerArm: 393, nTotal: 786 }, plan: { mde: 2, power: 0.8, primaryOutcome: 'Rev', outcomeUnit: 'USD' } }
+    }
+  });
+  assert.equal(Copilot.buildDecisionBrief(planOnlySnap, 'explain_experiment').templateId, 'tpl_experiment_plan_only');
+  assert.equal(Copilot.buildDecisionBrief(planOnlySnap, 'interpret_empirical').templateId, 'tpl_empirical_blocked_or_missing');
+  assert.equal(Copilot.buildDecisionBrief(planOnlySnap, 'explain_optimizer').templateId, 'tpl_optimizer_blocked_or_missing');
+  const stalePlanOnlySnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    experimentSession: {
+      planResult: { ok: true, sizing: { nPerArm: 393, nTotal: 786 }, plan: { mde: 2, power: 0.8, primaryOutcome: 'Rev', outcomeUnit: 'USD' } }
+    },
+    experimentPlanStale: true
+  });
+  assert.equal(Copilot.buildDecisionBrief(stalePlanOnlySnap, 'explain_experiment').templateId, 'tpl_experiment_blocked');
+
+  // Experiment analysis with non-ok result + missing plan, and optimizer feasible brief
+  const failedExpSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    experimentSession: {
+      analysisResult: { ok: false, recommendationBlocked: true, decisionStatus: 'blocked_validity', blockReasons: ['SRM mismatch'] }
+    }
+  });
+  assert.equal(Copilot.buildDecisionBrief(failedExpSnap, 'explain_experiment').templateId, 'tpl_experiment_blocked');
+
+  const optOkSnap = Copilot.buildEvidenceSnapshot({
+    model,
+    activeScenarioId: 'reference',
+    optimizerSession: {
+      result: {
+        ok: true,
+        feasible: true,
+        status: 'feasible',
+        objectiveNodeId: 'profit',
+        best: { objectiveValue: 40, decisionValues: { ads: 5 }, decisionOverrides: { ads: { mode: 'do', value: 5 } } },
+        counts: { total: 2, evaluated: 2, feasible: 2 }
+      }
+    }
+  });
+  const optOkBrief = Copilot.buildDecisionBrief(optOkSnap, 'explain_optimizer');
+  assert.equal(optOkBrief.templateId, 'tpl_optimizer_feasible');
+  assert.match(optOkBrief.headline, /structural recommendation/i);
+});

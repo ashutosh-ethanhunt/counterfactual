@@ -276,12 +276,21 @@ function checkCiTemplate() {
   const ciPath = path.join(PROJECT_ROOT, 'ci', 'github-actions-ci.yml');
   const yml = fs.readFileSync(ciPath, 'utf8');
   assert.match(yml, /permissions:\s*\n\s+contents:\s*read/);
-  assert.match(yml, /actions\/checkout@v4/);
-  assert.match(yml, /actions\/setup-node@v4/);
-  assert.match(yml, /actions\/upload-artifact@v4/);
+  assert.match(yml, /actions\/checkout@[0-9a-f]{40}/);
+  assert.match(yml, /actions\/setup-node@[0-9a-f]{40}/);
+  assert.match(yml, /actions\/upload-artifact@[0-9a-f]{40}/);
+  assert.doesNotMatch(yml, /actions\/(?:checkout|setup-node|upload-artifact)@v\d+/);
+  const checkoutCount = (yml.match(/uses:\s*actions\/checkout@[0-9a-f]{40}/g) || []).length;
+  const persistFalseCount = (yml.match(/persist-credentials:\s*false/g) || []).length;
+  assert.ok(checkoutCount >= 3, `Expected at least 3 pinned checkout steps, got ${checkoutCount}`);
+  assert.equal(persistFalseCount, checkoutCount, 'Every checkout step must set persist-credentials: false');
+  assert.match(yml, /verify-node-floor:/);
+  assert.match(yml, /node-version:\s*'22\.13\.0'/);
+  assert.match(yml, /browser-e2e:/);
+  assert.match(yml, /node scripts\/e2e-browser\.mjs/);
   assert.doesNotMatch(yml, /npm ci|eslint|tsc --noEmit|secrets\./);
   assert.doesNotMatch(yml, /git push|gh release|wrangler|vercel|netlify|firebase deploy/i);
-  return { ciTemplateValid: true, remoteRunnersPendingDedicatedRepo: true };
+  return { ciTemplateValid: true, pinnedActionShas: true, remoteRunnersPendingDedicatedRepo: false };
 }
 
 async function main() {

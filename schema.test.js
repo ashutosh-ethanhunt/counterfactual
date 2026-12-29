@@ -484,3 +484,192 @@ test('node.observed is strictly boolean (true observed, false latent/unobserved)
     assert.equal(hasErrorCode(res, 'INVALID_OBSERVED'), true, `Missing INVALID_OBSERVED for ${String(badObserved)}`);
   }
 });
+
+test('Phase 8E schema.js edge cases: circular refs, legacy synthesis/clamping, scale/receipt/layout validation, and invalid meta/scenarios', () => {
+  // Circular reference rejected cleanly by scanSecurity / migrateToV1
+  const circular = makeValidV1();
+  circular.self = circular;
+  assert.equal(hasErrorCode(schema.validate(circular), 'CIRCULAR_REFERENCE'), true);
+  assert.throws(() => schema.migrateToV1(circular));
+
+  // Non-object model rejected
+  assert.equal(hasErrorCode(schema.validate(null), 'INVALID_MODEL'), true);
+  assert.throws(() => schema.migrateToV1('not-an-object'));
+  assert.throws(() => schema.migrateToV1({ schemaVersion: 99, nodes: [], edges: [] }));
+
+  // migrateToV1 on already-v1 returns clone with empty warnings
+  const v1 = makeValidV1();
+  const already = schema.migrateToV1(v1);
+  assert.equal(already.migratedFrom, 1);
+  assert.equal(already.warnings.length, 0);
+  assert.notEqual(already.model, v1);
+
+  // migrateToV1 clamps out-of-range coordinates, synthesizes missing coordinates & reference scenario
+  const legacyEdge = {
+    nodes: [
+      { id: 'n1', name: 'N1', role: 'intervention', unit: 'u', base: 0, x: -500, y: 999999 },
+      { id: 'n2', name: 'N2', role: 'outcome', unit: 'u', base: 1 }
+    ],
+    edges: [{ id: 'e1', from: 'n1', to: 'n2', transform: 'linear', coefficient: 1 }]
+  };
+  const migEdge = schema.migrateToV1(legacyEdge);
+  assert.equal(migEdge.warnings.some((w) => w.code === 'CLAMPED_LAYOUT_POSITION'), true);
+  assert.equal(migEdge.warnings.some((w) => w.code === 'SYNTHESIZED_LAYOUT_POSITION'), true);
+  assert.equal(migEdge.warnings.some((w) => w.code === 'SYNTHESIZED_REFERENCE_SCENARIO'), true);
+  assert.equal(schema.validate(migEdge.model).ok, true);
+
+  // Invalid provenance fields
+  const badProv = makeValidV1();
+  badProv.provenance = { sourceType: 'assumption', citation: 123, strength: 'low', rationale: 456, updatedAt: 789 };
+  const badProvRes = schema.validate(badProv);
+  assert.equal(hasErrorCode(badProvRes, 'INVALID_CITATION'), true);
+  assert.equal(hasErrorCode(badProvRes, 'INVALID_RATIONALE'), true);
+  assert.equal(hasErrorCode(badProvRes, 'INVALID_TIMESTAMP'), true);
+
+  // Non-object provenance and non-object bounds
+  const nullProv = makeValidV1();
+  nullProv.provenance = null;
+  nullProv.nodes[0].bounds = 'bad';
+  const nullProvRes = schema.validate(nullProv);
+  assert.equal(hasErrorCode(nullProvRes, 'INVALID_PROVENANCE'), true);
+  assert.equal(hasErrorCode(nullProvRes, 'INVALID_BOUNDS'), true);
+
+  // Invalid meta fields + invalid schemaVersion types
+  const badMeta = makeValidV1();
+  badMeta.schemaVersion = '1';
+  badMeta.meta = { id: ' bad ', title: 123, description: 456, createdAt: 789, updatedAt: 999 };
+  const badMetaRes = schema.validate(badMeta);
+  assert.equal(hasErrorCode(badMetaRes, 'INVALID_SCHEMA_VERSION'), true);
+  assert.equal(hasErrorCode(badMetaRes, 'INVALID_META_ID'), true);
+  assert.equal(hasErrorCode(badMetaRes, 'INVALID_META_TITLE'), true);
+  assert.equal(hasErrorCode(badMetaRes, 'INVALID_META_DESCRIPTION'), true);
+  assert.equal(hasErrorCode(badMetaRes, 'INVALID_TIMESTAMP'), true);
+
+  // Linear edge with unused null/positive scale emits warning; negative scale errors
+  const scaleNull = makeValidV1();
+  scaleNull.edges[0].scale = null;
+  assert.equal(hasWarningCode(schema.validate(scaleNull), 'UNUSED_EDGE_SCALE'), true);
+  const scalePos = makeValidV1();
+  scalePos.edges[0].scale = 5;
+  assert.equal(hasWarningCode(schema.validate(scalePos), 'UNUSED_EDGE_SCALE'), true);
+  const scaleNeg = makeValidV1();
+  scaleNeg.edges[0].scale = -2;
+  assert.equal(hasErrorCode(schema.validate(scaleNeg), 'INVALID_EDGE_SCALE'), true);
+
+  // Invalid empiricalReceipt / assumptionSnapshot types
+  const badReceipt = makeValidV1();
+  badReceipt.edges[0].empiricalReceipt = 'not-an-object';
+  badReceipt.edges[0].assumptionSnapshot = 42;
+  const badReceiptRes = schema.validate(badReceipt);
+  assert.equal(hasErrorCode(badReceiptRes, 'INVALID_EMPIRICAL_RECEIPT'), true);
+  assert.equal(hasErrorCode(badReceiptRes, 'INVALID_ASSUMPTION_SNAPSHOT'), true);
+
+  // Orphan layout position warns; missing scenarios/layout errors
+  const orphanPos = makeValidV1();
+  orphanPos.layout.positions.ghost_node = { x: 100, y: 100 };
+  assert.equal(hasWarningCode(schema.validate(orphanPos), 'ORPHAN_LAYOUT_POSITION'), true);
+
+  const emptyScen = makeValidV1();
+  emptyScen.scenarios = [];
+  emptyScen.layout = null;
+  const emptyScenRes = schema.validate(emptyScen);
+  assert.equal(hasErrorCode(emptyScenRes, 'MISSING_SCENARIOS'), true);
+  assert.equal(hasErrorCode(emptyScenRes, 'INVALID_LAYOUT'), true);
+
+  // Non-object layout.positions / layout.viewport / scenario entries
+  const badLayout = makeValidV1();
+  badLayout.layout = { positions: 'bad', viewport: 'bad' };
+  badLayout.scenarios = [null, { id: ' bad ', name: '', isReference: 'yes', overrides: 'bad' }];
+  const badLayoutRes = schema.validate(badLayout);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_LAYOUT_POSITIONS'), true);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_LAYOUT_VIEWPORT'), true);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_SCENARIO'), true);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_SCENARIO_ID'), true);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_SCENARIO_NAME'), true);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_IS_REFERENCE'), true);
+  assert.equal(hasErrorCode(badLayoutRes, 'INVALID_OVERRIDES'), true);
+
+  // Invalid node & edge fields
+  const badNodeEdge = makeValidV1();
+  badNodeEdge.nodes = [null, { id: ' bad ', name: '', role: 'intervention', unit: 123, base: NaN, observed: true, bounds: { min: 'a', max: 'b' }, note: 99, provenance: badNodeEdge.provenance }];
+  badNodeEdge.edges = [null, { id: ' bad ', from: 'missing_a', to: 'missing_b', transform: 'linear', coefficient: NaN, bounds: null, note: 123, provenance: badNodeEdge.provenance, empiricalReceipt: null, assumptionSnapshot: null }];
+  const badNERes = schema.validate(badNodeEdge);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_NODE'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_NODE_ID'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_NODE_NAME'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_UNIT'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_BASE'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_NOTE'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_EDGE'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_EDGE_ID'), true);
+  assert.equal(hasErrorCode(badNERes, 'MISSING_NODE_REF'), true);
+  assert.equal(hasErrorCode(badNERes, 'INVALID_COEFFICIENT'), true);
+
+  // Non-array nodes/edges/scenarios and non-object layout.positions entry
+  const nonArrays = makeValidV1();
+  nonArrays.nodes = 'bad';
+  nonArrays.edges = 'bad';
+  nonArrays.scenarios = 'bad';
+  nonArrays.layout.positions.ads = 'bad';
+  const nonArrRes = schema.validate(nonArrays);
+  assert.equal(hasErrorCode(nonArrRes, 'INVALID_NODES'), true);
+  assert.equal(hasErrorCode(nonArrRes, 'INVALID_EDGES'), true);
+  assert.equal(hasErrorCode(nonArrRes, 'INVALID_SCENARIOS'), true);
+  assert.equal(hasErrorCode(nonArrRes, 'INVALID_LAYOUT_POSITION'), true);
+
+  // parseAndValidate edge cases: non-string, non-object JSON, valid legacy migration, invalid legacy migration
+  assert.equal(hasErrorCode(schema.parseAndValidate(12345), 'INVALID_INPUT'), true);
+  assert.equal(hasErrorCode(schema.parseAndValidate('[]'), 'INVALID_MODEL'), true);
+  const validLegacyStr = JSON.stringify(engine.seed());
+  const parsedLegacy = schema.parseAndValidate(validLegacyStr);
+  assert.equal(parsedLegacy.ok, true);
+  assert.equal(parsedLegacy.migratedFrom, 0);
+  const badLegacy = schema.parseAndValidate(JSON.stringify({ nodes: [{ id: 'a' }], edges: [] }));
+  assert.equal(badLegacy.ok, false);
+
+  // serialize with skipValidation still enforces security checks; toEngineInterventions & toLegacyV0 guards
+  assert.throws(() => schema.serialize({ self: null, constructor: {} }, { skipValidation: true }));
+  assert.throws(() => schema.toEngineInterventions(null));
+  assert.throws(() => schema.toEngineInterventions({ overrides: { ads: { mode: 'set', value: 1 } } }));
+  assert.deepEqual(schema.toEngineInterventions({ values: { ads: 5 } }), { ads: 5 });
+  assert.deepEqual(schema.toEngineInterventions({}), {});
+  assert.throws(() => schema.toLegacyV0(null));
+  assert.throws(() => schema.toLegacyV0({ schemaVersion: 1 }));
+
+  // migrateToV1 applies default log scale, omits unused linear scale, preserves existing v1-style overrides, and promotes first scenario to reference
+  const legacyWithDetails = {
+    nodes: [
+      { id: 'x', name: 'X', role: 'intervention', unit: 'u', base: 0, x: 10, y: 20 },
+      { id: 'y', name: 'Y', role: 'outcome', unit: 'u', base: 5, x: 200, y: 20 }
+    ],
+    edges: [
+      { id: 'e_log', from: 'x', to: 'y', transform: 'log', coefficient: 2 },
+      { id: 'e_lin', from: 'x', to: 'y', transform: 'linear', coefficient: 1, scale: 5 }
+    ],
+    scenarios: [
+      { id: 'custom_base', name: 'Custom Base', overrides: { x: { mode: 'do', value: 1 } } }
+    ]
+  };
+  const migDetails = schema.migrateToV1(legacyWithDetails);
+  assert.equal(migDetails.warnings.some((w) => w.code === 'DEFAULT_LOG_SCALE_APPLIED'), true);
+  assert.equal(migDetails.warnings.some((w) => w.code === 'UNUSED_EDGE_SCALE_OMITTED'), true);
+  assert.equal(migDetails.model.scenarios[0].isReference, true);
+  assert.deepEqual(migDetails.model.scenarios[0].overrides.x, { mode: 'do', value: 1 });
+  assert.equal(typeof migDetails.model.edges[0].scale, 'number');
+  assert.equal('scale' in migDetails.model.edges[1], false);
+
+  // parseAndValidate with legacy model failing validation & migrateToV1 non-object entries + prototype pollution guards
+  const badRefLegacy = JSON.stringify({
+    nodes: [{ id: 'x', name: 'X', role: 'invalid_role', unit: 'u', base: 0 }],
+    edges: []
+  });
+  assert.equal(schema.parseAndValidate(badRefLegacy).ok, false);
+  const protoScenario = JSON.parse('{"__proto__":{"polluted":true}}');
+  assert.throws(() => schema.toEngineInterventions(protoScenario));
+  assert.throws(() => schema.toLegacyV0(JSON.parse('{"__proto__":{"polluted":true},"nodes":[],"edges":[],"scenarios":[]}')));
+  const migNonObj = schema.migrateToV1({ nodes: [null], edges: [null], scenarios: [null] });
+  assert.equal(migNonObj.model.nodes[0], null);
+  assert.equal(migNonObj.model.edges[0], null);
+  assert.equal(migNonObj.model.scenarios[0], null);
+  assert.equal(schema.validate({ schemaVersion: 1, meta: null, provenance: null, nodes: [], edges: [], scenarios: [], layout: { positions: {}, viewport: null } }).ok, false);
+});

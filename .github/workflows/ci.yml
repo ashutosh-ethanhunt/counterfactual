@@ -1,12 +1,11 @@
-# Counterfactual CI Template (Standalone Dedicated Repository)
+# Counterfactual CI Workflow (Standalone Dedicated Repository)
 #
 # INSTALLATION NOTE:
 # Do NOT place this file in a broader parent Downloads directory.
-# Copy this file to `.github/workflows/ci.yml` ONLY inside a dedicated
-# Counterfactual repository once explicitly authorized (Phase 8B).
+# Synced to `.github/workflows/ci.yml` inside the dedicated Counterfactual repository.
 #
 # Zero external npm dependencies; zero secrets required; no auto-deployment.
-# Remote GitHub Actions runner execution is pending dedicated repository setup.
+# All GitHub Actions are pinned to full 40-character commit SHAs.
 
 name: Counterfactual CI
 
@@ -36,10 +35,12 @@ jobs:
         node-version: ['22', '24']
     steps:
       - name: Checkout dedicated Counterfactual repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node-version }}
 
@@ -67,9 +68,60 @@ jobs:
 
       - name: Upload verified static demo artifact (no automatic deployment)
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == '24'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: counterfactual-static-demo-${{ github.sha }}
           path: ./dist-static
           if-no-files-found: error
           retention-days: 14
+
+  verify-node-floor:
+    name: Verify Node floor (ubuntu-latest, Node 22.13.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout dedicated Counterfactual repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22.13.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.13.0'
+
+      - name: Verify runtime floor and zero external dependencies
+        shell: bash
+        run: |
+          node -v
+          node -e "const pkg = require('./package.json'); const [maj, min] = process.versions.node.split('.').map(Number); if (maj < 22 || (maj === 22 && min < 13)) process.exit(1); if (Object.keys(pkg.dependencies || {}).length !== 0) process.exit(1); console.log('Runtime OK:', process.versions.node, 'Version:', pkg.version);"
+
+      - name: Run syntax checks and full test suite
+        env:
+          NODE_OPTIONS: --max-old-space-size=512
+        run: node scripts/run-tests.mjs --test-reporter=spec
+
+      - name: Run full release-readiness verification (artifact, security, local smoke)
+        env:
+          NODE_OPTIONS: --max-old-space-size=512
+        run: node scripts/release-check.mjs
+
+  browser-e2e:
+    name: Browser E2E smoke (ubuntu-latest, Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout dedicated Counterfactual repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Run headless browser E2E suite (pre-installed Google Chrome)
+        env:
+          NODE_OPTIONS: --max-old-space-size=512
+        run: node scripts/e2e-browser.mjs
