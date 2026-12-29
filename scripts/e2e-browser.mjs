@@ -73,6 +73,10 @@ export async function launchChrome(chromePath, userDataDir) {
     'about:blank'
   ];
 
+  if (process.platform === 'linux' && process.env.CI === 'true') {
+    args.push('--no-sandbox', '--disable-dev-shm-usage');
+  }
+
   const proc = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderrBuf = '';
   let exited = false;

@@ -104,12 +104,21 @@ test('Phase 8A static builder rejects non-empty dirs without deleting stray file
   assert.match(tamperVer.stderr, /Byte size mismatch|SHA-256 mismatch/);
 });
 
-test('Phase 8A CI template and .gitignore stay scoped to Counterfactual with zero secrets, zero auto-deploy, and no invented npm ci/lint/tsc gates', () => {
+test('Phase 8A CI template and .gitignore stay scoped to Counterfactual with pinned SHAs, zero secrets, zero auto-deploy, and no invented npm ci/lint/tsc gates', () => {
   const ciYml = fs.readFileSync(path.join(ROOT, 'ci', 'github-actions-ci.yml'), 'utf8');
   assert.match(ciYml, /permissions:\s*\n\s+contents:\s*read/);
-  assert.match(ciYml, /actions\/checkout@v4/);
-  assert.match(ciYml, /actions\/setup-node@v4/);
-  assert.match(ciYml, /actions\/upload-artifact@v4/);
+  assert.match(ciYml, /actions\/checkout@[0-9a-f]{40}/);
+  assert.match(ciYml, /actions\/setup-node@[0-9a-f]{40}/);
+  assert.match(ciYml, /actions\/upload-artifact@[0-9a-f]{40}/);
+  assert.doesNotMatch(ciYml, /actions\/(?:checkout|setup-node|upload-artifact)@v\d+/);
+  const checkoutCount = (ciYml.match(/uses:\s*actions\/checkout@[0-9a-f]{40}/g) || []).length;
+  const persistFalseCount = (ciYml.match(/persist-credentials:\s*false/g) || []).length;
+  assert.ok(checkoutCount >= 3, `Expected at least 3 pinned checkout steps, got ${checkoutCount}`);
+  assert.equal(persistFalseCount, checkoutCount, 'Every checkout step must set persist-credentials: false');
+  assert.match(ciYml, /verify-node-floor:/);
+  assert.match(ciYml, /node-version:\s*'22\.13\.0'/);
+  assert.match(ciYml, /browser-e2e:/);
+  assert.match(ciYml, /node scripts\/e2e-browser\.mjs/);
   assert.match(ciYml, /node scripts\/run-tests\.mjs/);
   assert.match(ciYml, /node scripts\/release-check\.mjs/);
   assert.doesNotMatch(ciYml, /npm ci|eslint|tsc --noEmit|secrets\./);
