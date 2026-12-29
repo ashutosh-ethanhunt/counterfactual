@@ -1,0 +1,17 @@
+.DS_Store
+node_modules/
+.orchestration/
+.unlazy/
+.unlazy-hook-state.json
+data/
+backups/
+dist/
+dist-static/
+dist-offline/
+scratch/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+.env
+.env.*

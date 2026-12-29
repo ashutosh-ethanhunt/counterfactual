@@ -1,0 +1,814 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f1f2f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#191c29" media="(prefers-color-scheme: dark)">
+  <meta name="counterfactual-runtime-mode" content="local-server">
+  <title>Counterfactual, causal workspace</title>
+  <link rel="icon" type="image/svg+xml" href="assets/divergence-mark.svg">
+  <link id="theme-favicon" rel="icon" type="image/svg+xml" href="assets/favicon-oxford-mineral.svg">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('counterfactual-theme-v1');
+        if (t === 'light' || t === 'dark') {
+          document.documentElement.dataset.theme = t;
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" aria-label="Counterfactual">
+      <img class="brand-mark brand-mark-light" src="assets/divergence-mark-oxford-mineral.svg" alt="" width="38" height="38">
+      <img class="brand-mark brand-mark-dark" src="assets/divergence-mark-obsidian-aurora.svg" alt="" width="38" height="38">
+      <span class="brand-wordmark">counterfactual.</span>
+    </div>
+    <div id="workspace-bar" class="project-title workspace-bar">
+      <span id="project-title-text">Retail growth strategy</span>
+      <select id="workspace-select" class="workspace-select hidden" aria-label="Active workspace">
+        <option value="__local__">Browser local</option>
+      </select>
+      <button type="button" id="workspace-new" class="ghost-button compact-button hidden" title="Create or save a workspace on the local server">+ Workspace</button>
+    </div>
+    <div class="header-actions">
+      <span id="save-state" class="save-state">Example model · Saved locally</span>
+      <button type="button" id="undo-btn" class="icon-button history-btn" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)" disabled>↶</button>
+      <button type="button" id="redo-btn" class="icon-button history-btn" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>↷</button>
+      <button type="button" id="cmd-palette-btn" class="ghost-button cmd-trigger" aria-label="Open command palette" title="Command palette (Ctrl/Cmd+K)">⌘K</button>
+      <button type="button" id="open-learn" class="ghost-button compact-button" title="Open interactive learning cases">Learn</button>
+      <select id="theme-select" class="theme-select" aria-label="Color theme">
+        <option value="system">System</option>
+        <option value="light">Oxford Mineral</option>
+        <option value="dark">Obsidian Aurora</option>
+      </select>
+      <button type="button" id="import" class="ghost-button">Import</button>
+      <button type="button" id="export" class="soft-button">Export</button>
+      <button type="button" id="reset" class="ghost-button" title="Reset the demo model">Reset</button>
+      <div id="auth-controls" class="auth-controls hidden">
+        <button type="button" id="auth-open-signin" class="soft-button compact-button hidden">Sign in</button>
+        <span id="auth-user-label" class="auth-user-label hidden"></span>
+        <button type="button" id="auth-signout" class="ghost-button compact-button hidden">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="left-rail" aria-label="Workspace navigation">
+      <nav class="rail-section rail-nav" aria-label="Views">
+        <button type="button" class="nav active" data-view="canvas" aria-current="page">Causal canvas</button>
+        <button type="button" class="nav" data-view="scenario">Scenario lab</button>
+        <button type="button" class="nav" data-view="evidence">Evidence review</button>
+        <button type="button" class="nav" data-view="experiments">Experiments</button>
+      </nav>
+
+      <div class="rail-section rail-variables">
+        <div class="section-row">
+          <span class="section-title">Variables</span>
+          <button type="button" class="icon-button" id="add-node" title="Add a variable" aria-label="Add a variable">+</button>
+        </div>
+        <div id="variable-list"></div>
+      </div>
+
+      <div class="rail-section rail-legend">
+        <span class="section-title">Model key</span>
+        <div class="legend"><span class="role-marker context" aria-hidden="true"></span><span>Context</span></div>
+        <div class="legend"><span class="role-marker intervention" aria-hidden="true"></span><span>Intervention</span></div>
+        <div class="legend"><span class="role-marker mediator" aria-hidden="true"></span><span>Mediator</span></div>
+        <div class="legend"><span class="role-marker outcome" aria-hidden="true"></span><span>Outcome</span></div>
+        <div class="legend"><span class="role-marker objective" aria-hidden="true"></span><span>Objective</span></div>
+      </div>
+
+      <div class="rail-footer">
+        <strong>Model assumptions</strong>
+        <small>No fitted effects</small>
+      </div>
+    </aside>
+
+    <section class="main-pane">
+      <div id="recovery-banner" class="recovery-banner hidden" role="alert">
+        <div class="recovery-copy">
+          <strong>Recovery mode</strong>
+          <span id="recovery-reason"></span>
+        </div>
+        <div class="recovery-actions">
+          <button type="button" id="recovery-export" class="ghost-button compact-button">Download raw backup</button>
+          <button type="button" id="recovery-dismiss" class="soft-button compact-button">Start fresh</button>
+        </div>
+      </div>
+      <div id="sync-banner" class="sync-banner hidden" role="alert">
+        <div class="recovery-copy">
+          <strong id="sync-title">Workspace sync</strong>
+          <span id="sync-reason"></span>
+        </div>
+        <div class="recovery-actions">
+          <button type="button" id="sync-retry" class="soft-button compact-button hidden">Retry save</button>
+          <button type="button" id="sync-reload" class="soft-button compact-button hidden">Reload server version</button>
+          <button type="button" id="sync-save-copy" class="primary compact-button hidden">Save draft as new workspace</button>
+          <button type="button" id="sync-restore-draft" class="primary compact-button hidden">Restore unsaved draft</button>
+          <button type="button" id="sync-discard-draft" class="ghost-button compact-button hidden">Discard draft</button>
+          <button type="button" id="sync-export" class="ghost-button compact-button">Export draft JSON</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-title">
+          <h1 id="view-title" tabindex="-1">Causal canvas</h1>
+          <p id="view-sub" class="view-sub">Edit variables and causal paths to test how changes affect outcomes.</p>
+        </div>
+        <div id="canvas-tools" class="toolbar-actions">
+          <button type="button" class="soft-button" id="add-node-toolbar">+ Variable</button>
+          <button type="button" class="ghost-button" id="add-edge">+ Relationship</button>
+          <button type="button" class="primary" id="open-scenarios">Compare scenarios</button>
+        </div>
+        <div id="scenario-tools" class="toolbar-actions hidden">
+          <button type="button" class="primary" id="add-scenario">+ Scenario</button>
+        </div>
+        <div id="evidence-tools" class="toolbar-actions hidden">
+          <span id="evidence-digest" class="evidence-digest mono"></span>
+        </div>
+      </div>
+
+      <div id="onboarding-banner" class="onboarding-banner hidden" role="region" aria-label="Guided onboarding"></div>
+      <section id="learn-dock" class="learn-dock hidden" aria-label="Practice case guide"></section>
+
+      <div id="view-canvas" class="view visible">
+        <div class="canvas-bar">
+          <label class="scenario-picker">
+            <span class="sr-only">Active scenario</span>
+            <select id="canvas-scenario" aria-label="Active scenario"></select>
+          </label>
+          <span class="canvas-meta"><span id="graph-status">Acyclic model</span><span class="canvas-meta-note"> · Dashed paths show assumed effects</span></span>
+          <div class="zoom-controls" role="group" aria-label="Canvas zoom">
+            <button type="button" id="fit" class="ghost-button">Fit</button>
+            <button type="button" id="zoom-out" class="ghost-button" aria-label="Zoom out">−</button>
+            <span id="zoom-label" class="zoom-label">100%</span>
+            <button type="button" id="zoom-in" class="ghost-button" aria-label="Zoom in">+</button>
+          </div>
+        </div>
+
+        <div class="canvas-stage-wrap">
+          <div id="viewport" class="viewport">
+            <div id="stage" class="stage">
+              <svg id="edges" class="edges" width="1260" height="600" viewBox="0 0 1260 600" role="group" aria-label="Causal graph relationships">
+                <title>Causal graph relationships</title>
+              </svg>
+              <div id="nodes"></div>
+            </div>
+          </div>
+          <div id="minimap" class="minimap" role="region" aria-label="Canvas overview minimap" tabindex="0">
+            <svg id="minimap-svg" class="minimap-svg" width="164" height="92" viewBox="0 0 1260 600" aria-hidden="true">
+              <g id="minimap-nodes"></g>
+              <rect id="minimap-viewport" class="minimap-viewport" x="0" y="0" width="200" height="120" rx="10"></rect>
+            </svg>
+          </div>
+        </div>
+
+        <div class="canvas-bottom">
+          <div id="selection-caption">Compared with Reference</div>
+          <div id="canvas-summary" class="canvas-summary"></div>
+          <button type="button" id="jump-inspector" class="ghost-button compact-button mobile-only">Inspect</button>
+        </div>
+      </div>
+
+      <div id="view-scenario" class="view">
+        <div class="scroll-content">
+          <nav class="view-anchor-bar" aria-label="Scenario lab sections">
+            <button type="button" class="anchor-link" data-jump-section="scenario-list">Scenarios</button>
+            <button type="button" class="anchor-link" data-jump-section="attribution-section">Path attribution</button>
+            <button type="button" class="anchor-link" data-jump-section="sensitivity-section">Sensitivity</button>
+            <button type="button" class="anchor-link" data-jump-section="optimizer-section">Decision optimizer</button>
+          </nav>
+          <div id="scenario-list" tabindex="-1"></div>
+          <div id="comparison"></div>
+          <section class="result-block" id="attribution-section" tabindex="-1">
+            <div class="section-row section-head-wrap">
+              <div>
+                <h2>Causal path attribution</h2>
+                <p class="section-sub">Active scenario delta against Reference under current structural equations.</p>
+              </div>
+              <label class="inline-select">
+                <span>Target</span>
+                <select id="attribution-target" aria-label="Attribution target variable"></select>
+              </label>
+            </div>
+            <div id="attribution-content"></div>
+          </section>
+          <section class="result-block" id="sensitivity-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Structural sensitivity</h2>
+              <p class="section-sub">One-at-a-time sweeps over saved parameter bounds or custom ranges.</p>
+            </div>
+            <div class="sens-controls">
+              <label class="field">Target
+                <select id="sens-target" aria-label="Sensitivity target variable"></select>
+              </label>
+              <label class="field">Output mode
+                <select id="sens-mode" aria-label="Sensitivity output mode">
+                  <option value="absolute">Absolute value</option>
+                  <option value="delta_from_reference">Change vs Reference</option>
+                </select>
+              </label>
+              <label class="field">Sample points
+                <select id="sens-steps" aria-label="Sensitivity sample points">
+                  <option value="2">2 (bounds)</option>
+                  <option value="5" selected>5 points</option>
+                  <option value="9">9 points</option>
+                </select>
+              </label>
+            </div>
+            <div class="sens-custom-row">
+              <label class="field sens-custom-param-field">Test range parameter
+                <select id="sens-custom-param" aria-label="Parameter for custom sensitivity range"></select>
+              </label>
+              <label class="field sens-custom-num-field">Min
+                <input id="sens-custom-min" type="number" step="any" placeholder="Min" aria-label="Custom range minimum">
+              </label>
+              <label class="field sens-custom-num-field">Max
+                <input id="sens-custom-max" type="number" step="any" placeholder="Max" aria-label="Custom range maximum">
+              </label>
+              <button type="button" id="sens-add-range" class="ghost-button sens-add-btn">Add range</button>
+            </div>
+            <div id="sens-custom-error" class="inline-error hidden" role="alert"></div>
+            <div id="sens-custom-list" class="sens-custom-list" aria-label="Custom sensitivity ranges"></div>
+            <div class="sens-actions">
+              <button type="button" id="run-sensitivity" class="primary">Run sensitivity</button>
+              <button type="button" id="run-illustrative-sensitivity" class="soft-button">Exploratory ±25%</button>
+            </div>
+            <div id="sensitivity-content"></div>
+          </section>
+          <section class="result-block" id="optimizer-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Decision optimizer</h2>
+              <p class="section-sub">Bounded discrete search over manipulable interventions under assumed structural equations. Context variables stay fixed.</p>
+            </div>
+            <div class="opt-controls-grid">
+              <label class="field">Objective variable
+                <select id="opt-objective" aria-label="Optimizer objective variable"></select>
+              </label>
+              <label class="field">Direction
+                <select id="opt-direction" aria-label="Optimization direction">
+                  <option value="maximize" selected>Maximize</option>
+                  <option value="minimize">Minimize</option>
+                </select>
+              </label>
+              <label class="field">Reference scenario
+                <select id="opt-reference" aria-label="Optimizer reference scenario"></select>
+              </label>
+              <label class="field">Max combinations
+                <input id="opt-max-combos" type="number" min="1" max="50000" step="1" value="5000" aria-label="Maximum grid combinations">
+              </label>
+            </div>
+            <div class="opt-subsection">
+              <div class="section-row section-head-wrap">
+                <h3>Intervention grid</h3>
+                <span class="opt-hint">Comma-separated values, or leave blank to use min, max, and step.</span>
+              </div>
+              <div id="opt-vars-list" class="opt-vars-list"></div>
+            </div>
+            <div id="opt-fixed-summary" class="opt-fixed-summary"></div>
+            <div class="opt-subsection">
+              <h3>Constraints</h3>
+              <div class="opt-constraint-block">
+                <div class="opt-sublabel">Single variable bound</div>
+                <div class="opt-constraint-builder">
+                  <label class="field opt-c-node-field">Variable
+                    <select id="opt-constraint-node" aria-label="Constraint variable"></select>
+                  </label>
+                  <label class="field opt-c-op-field">Condition
+                    <select id="opt-constraint-op" aria-label="Constraint operator">
+                      <option value=">=">&gt;=</option>
+                      <option value="<=">&lt;=</option>
+                      <option value="==">==</option>
+                    </select>
+                  </label>
+                  <label class="field opt-c-val-field">Threshold
+                    <input id="opt-constraint-val" type="number" step="any" placeholder="Value" aria-label="Constraint threshold">
+                  </label>
+                  <button type="button" id="opt-add-constraint" class="ghost-button opt-add-c-btn">Add bound</button>
+                </div>
+              </div>
+              <div id="opt-budget-builder" class="opt-budget-builder">
+                <div class="opt-sublabel">Combined budget sum (unit-checked)</div>
+                <div id="opt-budget-vars" class="opt-budget-vars" role="group" aria-label="Variables included in budget sum"></div>
+                <label class="checkbox-field opt-budget-weight-toggle">
+                  <input type="checkbox" id="opt-budget-use-weights">
+                  <span>Use explicit conversion weights for unlike units</span>
+                </label>
+                <div id="opt-budget-weights-wrap" class="opt-budget-weights-wrap hidden">
+                  <div id="opt-budget-weights-list" class="opt-budget-weights-list"></div>
+                  <label class="field opt-budget-unit-field">Target unit (required for unlike units)
+                    <input id="opt-budget-unit" type="text" placeholder="e.g. ₹ Cr" aria-label="Budget sum target unit">
+                  </label>
+                </div>
+                <div class="opt-budget-bounds-row">
+                  <label class="field opt-budget-bound-field">Min sum (optional)
+                    <input id="opt-budget-min" type="number" step="any" placeholder="Min" aria-label="Budget sum minimum">
+                  </label>
+                  <label class="field opt-budget-bound-field">Max sum (optional)
+                    <input id="opt-budget-max" type="number" step="any" placeholder="Max" aria-label="Budget sum maximum">
+                  </label>
+                  <button type="button" id="opt-add-budget" class="ghost-button opt-add-c-btn">Add budget sum</button>
+                </div>
+                <div id="opt-budget-expr" class="opt-budget-expr mono" aria-live="polite"></div>
+              </div>
+              <div id="opt-constraint-error" class="inline-error hidden" role="alert"></div>
+              <div id="opt-constraints-list" class="sens-custom-list" aria-label="Active optimizer constraints"></div>
+            </div>
+            <div class="opt-actions">
+              <button type="button" id="opt-run" class="primary">Run optimization</button>
+              <span id="opt-grid-summary" class="opt-grid-summary mono" aria-live="polite"></span>
+            </div>
+            <div id="opt-result"></div>
+          </section>
+        </div>
+      </div>
+
+      <div id="view-evidence" class="view">
+        <div class="scroll-content">
+          <nav class="view-anchor-bar" aria-label="Evidence review sections">
+            <button type="button" class="anchor-link" data-jump-section="diagnostics-section">Diagnostics</button>
+            <button type="button" class="anchor-link" data-jump-section="backdoor-section">Backdoor identification</button>
+            <button type="button" class="anchor-link" data-jump-section="empirical-section">Empirical inference</button>
+            <button type="button" class="anchor-link" data-jump-section="evidence-list">Path provenance</button>
+          </nav>
+          <section class="result-block" id="diagnostics-section" tabindex="-1">
+            <div class="section-row section-head-wrap">
+              <div>
+                <h2>Graph and provenance diagnostics</h2>
+                <p class="section-sub">Rule-based checks on DAG structure and metadata. Does not verify empirical identification.</p>
+              </div>
+              <div class="diag-filter-group" role="group" aria-label="Filter diagnostics">
+                <button type="button" id="diag-filter-all" class="ghost-button compact-button diag-filter-btn active" aria-pressed="true">All</button>
+                <button type="button" id="diag-filter-issues" class="ghost-button compact-button diag-filter-btn" aria-pressed="false">Issues</button>
+                <button type="button" id="diag-filter-info" class="ghost-button compact-button diag-filter-btn" aria-pressed="false">Notes</button>
+              </div>
+            </div>
+            <div id="diagnostics-content"></div>
+          </section>
+          <section class="result-block" id="backdoor-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Structural identification (backdoor criterion)</h2>
+              <p class="section-sub">Evaluates d-separation and valid adjustment sets from graph edges and observed flags.</p>
+            </div>
+            <div class="bd-controls">
+              <label class="field">Treatment
+                <select id="bd-treatment" aria-label="Treatment variable"></select>
+              </label>
+              <label class="field">Outcome
+                <select id="bd-outcome" aria-label="Outcome variable"></select>
+              </label>
+            </div>
+            <fieldset class="bd-adjust-wrap">
+              <div class="bd-adjust-header">
+                <legend>Test adjustment set</legend>
+                <button type="button" id="bd-adjust-clear" class="ghost-button compact-button">Clear set</button>
+              </div>
+              <div id="bd-adjust-list" class="bd-adjust-list"></div>
+            </fieldset>
+            <div id="backdoor-content"></div>
+          </section>
+          <section class="result-block" id="empirical-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Empirical causal inference</h2>
+              <p class="section-sub">Identification-gated binary ATE on local CSV or JSON data. Rows stay in session memory and never write to structural DAG edges.</p>
+            </div>
+            <div class="emp-source-bar">
+              <div class="emp-grid">
+                <label class="field">Local CSV or JSON file
+                  <input type="file" id="emp-file" accept=".csv,.json,text/csv,application/json" aria-label="Upload local CSV or JSON dataset">
+                </label>
+                <label class="field">Causal graph for identification
+                  <select id="emp-model-source" aria-label="Causal graph source for empirical estimation">
+                    <option value="active" selected>Active workspace DAG</option>
+                    <option value="demo">Synthetic demo DAG (separate from workspace)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="emp-btn-row">
+                <button type="button" id="emp-demo-rct" class="soft-button">Load synthetic RCT demo</button>
+                <button type="button" id="emp-demo-confounded" class="soft-button">Load synthetic confounded demo</button>
+                <button type="button" id="emp-clear-data" class="ghost-button">Clear data</button>
+              </div>
+              <details class="inspector-details emp-paste-details">
+                <summary>Paste CSV or JSON directly</summary>
+                <label class="field">Dataset text (CSV or flat JSON array)
+                  <textarea id="emp-paste" class="mono emp-paste-area" placeholder="unit_id,treatment,outcome&#10;U1,1,12&#10;U2,0,9" spellcheck="false"></textarea>
+                </label>
+                <div class="emp-btn-row">
+                  <button type="button" id="emp-load-paste" class="soft-button">Load pasted data</button>
+                </div>
+              </details>
+              <div id="emp-error" class="inline-error hidden" role="alert"></div>
+            </div>
+            <div id="emp-profile"></div>
+            <div id="emp-controls" class="emp-controls hidden">
+              <div class="emp-grid">
+                <label class="field">Identification strategy
+                  <select id="emp-strategy" aria-label="Empirical identification strategy">
+                    <option value="backdoor" selected>Observational (backdoor adjustment)</option>
+                    <option value="randomized_experiment">Randomized experiment (ITT)</option>
+                  </select>
+                </label>
+                <label class="field" id="emp-se-wrap">Standard error estimator
+                  <select id="emp-se-type" aria-label="Robust standard error type">
+                    <option value="HC3" selected>HC3 (finite-sample robust)</option>
+                    <option value="HC2">HC2</option>
+                  </select>
+                </label>
+              </div>
+              <div class="emp-grid">
+                <label class="field">Treatment node
+                  <select id="emp-treatment-node" aria-label="Treatment graph node"></select>
+                </label>
+                <label class="field">Treatment column
+                  <select id="emp-treatment-col" aria-label="Treatment dataset column"></select>
+                </label>
+                <label class="field">Treated value (1)
+                  <input id="emp-treated-val" type="text" value="1" aria-label="Treated value coding">
+                </label>
+                <label class="field">Control value (0)
+                  <input id="emp-control-val" type="text" value="0" aria-label="Control value coding">
+                </label>
+              </div>
+              <div class="emp-grid">
+                <label class="field">Outcome node
+                  <select id="emp-outcome-node" aria-label="Outcome graph node"></select>
+                </label>
+                <label class="field">Outcome column
+                  <select id="emp-outcome-col" aria-label="Outcome dataset column"></select>
+                </label>
+                <label class="field">Outcome unit
+                  <input id="emp-outcome-unit" type="text" placeholder="e.g. outcome units" aria-label="Outcome unit">
+                </label>
+                <label class="field">Unit ID column (optional)
+                  <select id="emp-unit-id-col" aria-label="Unit identifier column"></select>
+                </label>
+              </div>
+              <div class="emp-grid">
+                <label class="field">Target population
+                  <input id="emp-population" type="text" placeholder="e.g. Eligible retail stores" aria-label="Target population">
+                </label>
+                <label class="field">Observation period
+                  <input id="emp-period" type="text" placeholder="e.g. Q1 2026" aria-label="Observation period">
+                </label>
+              </div>
+              <div id="emp-rct-evidence" class="emp-rct-evidence hidden">
+                <label class="checkbox-field">
+                  <input type="checkbox" id="emp-explicit-assignment">
+                  <span>Confirmed: treatment was randomly assigned</span>
+                </label>
+                <label class="field">Randomization protocol
+                  <input id="emp-protocol" type="text" placeholder="Describe randomization mechanism and assignment unit" aria-label="Randomization protocol">
+                </label>
+              </div>
+              <div id="emp-adj-container" class="emp-adj-container"></div>
+              <div class="emp-btn-row">
+                <button type="button" id="emp-run" class="primary">Estimate ATE</button>
+                <button type="button" id="emp-clear-result" class="ghost-button">Clear result</button>
+              </div>
+            </div>
+            <div id="emp-result"></div>
+          </section>
+          <div id="evidence-list" tabindex="-1"></div>
+          <div id="evidence-variables"></div>
+        </div>
+      </div>
+
+      <div id="view-experiments" class="view">
+        <div class="scroll-content">
+          <nav class="view-anchor-bar" aria-label="Experiments sections">
+            <button type="button" class="anchor-link" data-jump-section="exp-plan-section">Plan and sizing</button>
+            <button type="button" class="anchor-link" data-jump-section="exp-preview-section">Synthetic preview</button>
+            <button type="button" class="anchor-link" data-jump-section="exp-analysis-section">ITT and SRM analysis</button>
+          </nav>
+
+          <section class="result-block" id="exp-plan-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Experiment plan and power sizing</h2>
+              <p class="section-sub">Fixed-horizon two-arm normal-approximation sizing. Does not run live experiments or enforce elapsed time.</p>
+            </div>
+
+            <fieldset class="exp-group">
+              <legend>Design definition (required)</legend>
+              <div class="exp-wide-grid">
+                <label class="field">Objective
+                  <input id="exp-objective" type="text" value="Evaluate intervention lift on primary outcome" required>
+                </label>
+                <label class="field">Estimand
+                  <input id="exp-estimand" type="text" value="ITT average treatment effect (Treatment vs Control)" required>
+                </label>
+              </div>
+              <div class="exp-compact-grid">
+                <label class="field">Randomization unit
+                  <input id="exp-unit" type="text" value="store" placeholder="e.g. store or account" required>
+                </label>
+                <label class="field">Primary outcome
+                  <input id="exp-primary-outcome" type="text" value="Primary outcome" required>
+                </label>
+                <label class="field">Outcome unit
+                  <input id="exp-outcome-unit" type="text" value="units" placeholder="e.g. units, ₹ Cr, %" required>
+                </label>
+                <label class="field">Treatment arm
+                  <input id="exp-treatment-label" type="text" value="Treatment" required>
+                </label>
+                <label class="field">Control arm
+                  <input id="exp-control-label" type="text" value="Control" required>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="exp-group">
+              <legend>Power and sizing inputs (required)</legend>
+              <div class="exp-sizing-grid">
+                <label class="field">Practical MDE
+                  <input id="exp-mde" type="number" step="any" value="2" required>
+                </label>
+                <label class="field">Baseline SD
+                  <input id="exp-sd" type="number" step="any" value="10" required>
+                </label>
+                <label class="field">Target power
+                  <input id="exp-power" type="number" step="0.01" min="0.1" max="0.99" value="0.8" required>
+                </label>
+              </div>
+              <p class="exp-locked-defaults">
+                Fixed design defaults: two-sided <span class="mono">α = 0.05</span> (95% CI), equal <span class="mono">50/50</span> allocation.
+              </p>
+            </fieldset>
+
+            <fieldset class="exp-group exp-group-optional">
+              <legend>Protocol metadata and optional assumptions</legend>
+              <div class="exp-wide-grid">
+                <label class="field">Eligibility criteria (optional)
+                  <input id="exp-eligibility" type="text" placeholder="e.g. Active retail stores open >= 12 months">
+                  <small>Non-identifying criteria only (no participant names or IDs).</small>
+                </label>
+                <label class="field">Observation window (optional)
+                  <input id="exp-window" type="text" placeholder="e.g. 14 days post-assignment">
+                  <small>Per-unit measurement period, distinct from recruitment duration.</small>
+                </label>
+              </div>
+              <div class="exp-optional-grid">
+                <label class="field">Expected attrition rate (optional, 0 to 0.89)
+                  <input id="exp-attrition" type="number" step="0.01" min="0" max="0.89" value="0">
+                </label>
+                <label class="field">Eligible units per day (optional)
+                  <input id="exp-daily-units" type="number" step="any" min="1" placeholder="Optional">
+                  <small>Estimates recruitment duration only.</small>
+                </label>
+                <label class="field">Guardrail metrics (optional)
+                  <input id="exp-guardrails" type="text" placeholder="Comma-separated, e.g. Refund rate">
+                </label>
+                <label class="field">Exploratory secondary outcomes (optional)
+                  <input id="exp-secondary" type="text" placeholder="Comma-separated, e.g. Repeat visits">
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="exp-btn-row">
+              <button type="button" id="exp-compute-plan" class="primary">Compute sample size</button>
+            </div>
+            <div id="exp-plan-result"></div>
+          </section>
+
+          <section class="result-block" id="exp-preview-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Synthetic assignment preview</h2>
+              <p class="section-sub">Deterministic SHA-256 seeded 50/50 split for local planning only. Never assigns live users.</p>
+            </div>
+            <div class="exp-preview-grid">
+              <label class="field">Synthetic unit count
+                <input id="exp-preview-count" type="number" min="2" max="50000" step="1" value="20">
+              </label>
+              <label class="field">Randomization seed
+                <input id="exp-preview-seed" type="text" value="plan-seed-1">
+              </label>
+              <button type="button" id="exp-run-preview" class="soft-button exp-preview-btn">Preview split</button>
+            </div>
+            <div id="exp-preview-result"></div>
+          </section>
+
+          <section class="result-block" id="exp-analysis-section" tabindex="-1">
+            <div class="section-head-stack">
+              <h2>Fixed-horizon ITT analysis and SRM</h2>
+              <p class="section-sub">Evaluates local outcomes strictly by original randomized assignment with pre-exclusion SRM checks. Rows stay in session memory only.</p>
+            </div>
+            <div class="emp-source-bar">
+              <label class="field">Local CSV or JSON outcomes
+                <input type="file" id="exp-file" accept=".csv,.json,text/csv,application/json" aria-label="Upload local experiment outcomes CSV or JSON">
+              </label>
+              <div class="exp-btn-row">
+                <button type="button" id="exp-load-synthetic" class="soft-button">Load synthetic ITT dataset</button>
+                <button type="button" id="exp-clear-data" class="ghost-button">Clear data</button>
+              </div>
+              <details class="inspector-details emp-paste-details">
+                <summary>Paste CSV or JSON directly</summary>
+                <label class="field">Outcome dataset text (CSV or flat JSON array)
+                  <textarea id="exp-paste" class="mono exp-paste-area" placeholder="unit_id,treatment,outcome&#10;U1,1,12&#10;U2,0,9" spellcheck="false"></textarea>
+                </label>
+                <div class="exp-btn-row">
+                  <button type="button" id="exp-load-paste" class="soft-button">Load pasted data</button>
+                </div>
+              </details>
+              <div id="exp-data-error" class="inline-error hidden" role="alert"></div>
+            </div>
+            <div id="exp-data-profile"></div>
+            <div id="exp-mapping-controls" class="emp-controls hidden">
+              <div class="exp-form-grid">
+                <label class="field">Unit ID column
+                  <select id="exp-col-unit" aria-label="Experiment unit ID column"></select>
+                </label>
+                <label class="field">Randomized assignment column
+                  <select id="exp-col-arm" aria-label="Experiment randomized assignment column"></select>
+                </label>
+                <label class="field">Treated assignment value
+                  <input id="exp-val-treated" type="text" value="1" aria-label="Experiment treated value">
+                </label>
+                <label class="field">Control assignment value
+                  <input id="exp-val-control" type="text" value="0" aria-label="Experiment control value">
+                </label>
+                <label class="field">Primary outcome column
+                  <select id="exp-col-outcome" aria-label="Experiment primary outcome column"></select>
+                </label>
+                <label class="field">Compliance column (optional)
+                  <select id="exp-col-compliance" aria-label="Experiment compliance column"></select>
+                </label>
+                <label class="field">Secondary outcome column (optional)
+                  <select id="exp-col-secondary" aria-label="Experiment exploratory secondary outcome column"></select>
+                </label>
+              </div>
+              <div class="exp-btn-row">
+                <button type="button" id="exp-run-analysis" class="primary">Run ITT &amp; SRM analysis</button>
+              </div>
+            </div>
+            <div id="exp-analysis-result"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <aside class="inspector" aria-label="Selection inspector" tabindex="-1">
+      <div class="inspector-top">
+        <span id="selection-type" class="meta-label">Variable</span>
+        <button type="button" id="open-copilot" class="ghost-button compact-button" title="Open grounded Decision Brief">Brief</button>
+      </div>
+      <div id="inspector-content" class="inspector-content"></div>
+      <section class="assistant-panel">
+        <div class="section-row">
+          <h2>Model reviewer</h2>
+          <span class="meta-label">Rule-based</span>
+        </div>
+        <p id="review-text"></p>
+        <button type="button" id="review" class="soft-button">Review assumptions</button>
+        <div id="review-result" aria-live="polite"></div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form">
+      <div class="section-row">
+        <h2 id="dialog-title"></h2>
+        <button type="button" class="icon-button" id="close-dialog" aria-label="Close dialog">×</button>
+      </div>
+      <div id="dialog-body"></div>
+      <div id="dialog-error" role="alert"></div>
+      <button type="submit" class="primary" id="dialog-submit">Save</button>
+    </form>
+  </dialog>
+
+  <dialog id="cmd-palette" class="cmd-palette" aria-labelledby="cmd-palette-title">
+    <div class="cmd-header">
+      <h2 id="cmd-palette-title" class="sr-only">Command palette</h2>
+      <input id="cmd-input" type="search" placeholder="Search actions, variables, scenarios..." autocomplete="off" aria-label="Search commands" aria-controls="cmd-list" aria-autocomplete="list">
+      <button type="button" class="icon-button" id="close-cmd-palette" aria-label="Close command palette">×</button>
+    </div>
+    <div id="cmd-list" class="cmd-list" role="listbox" aria-label="Workspace commands"></div>
+  </dialog>
+
+  <dialog id="import-dialog" class="import-dialog" aria-labelledby="import-dialog-title">
+    <div class="section-row">
+      <h2 id="import-dialog-title">Import model JSON</h2>
+      <button type="button" class="icon-button" id="close-import-dialog" aria-label="Close import dialog">×</button>
+    </div>
+    <p class="dialog-lead">Validate a canonical v1 or legacy v0 Counterfactual JSON file before replacing your workspace.</p>
+    <label class="field">Choose JSON file
+      <input id="import-file" type="file" accept=".json,application/json">
+    </label>
+    <label class="field">Or paste JSON
+      <textarea id="import-text" class="mono import-textarea" placeholder='{"schemaVersion": 1, ...}' spellcheck="false"></textarea>
+    </label>
+    <div id="import-error" class="inline-error hidden" role="alert"></div>
+    <div id="import-preview" class="import-preview hidden" aria-live="polite"></div>
+    <div class="dialog-actions">
+      <button type="button" id="import-validate" class="soft-button">Validate</button>
+      <button type="button" id="import-confirm" class="primary" disabled>Replace workspace</button>
+    </div>
+  </dialog>
+
+  <dialog id="workspace-dialog" class="import-dialog" aria-labelledby="workspace-dialog-title">
+    <form id="workspace-dialog-form">
+      <div class="section-row">
+        <h2 id="workspace-dialog-title">New local server workspace</h2>
+        <button type="button" class="icon-button" id="close-workspace-dialog" aria-label="Close workspace dialog">×</button>
+      </div>
+      <p class="dialog-lead">Workspaces are saved locally in SQLite on this machine. Raw datasets and empirical sessions are never sent to the server.</p>
+      <label class="field">Workspace title
+        <input id="workspace-title-input" type="text" maxlength="160" required placeholder="e.g. Q1 pricing sensitivity">
+      </label>
+      <fieldset class="ws-source-group">
+        <legend>Initial model</legend>
+        <label class="checkbox-field">
+          <input type="radio" name="ws-source" id="ws-source-current" value="current" checked>
+          <span>Save a copy of the current workspace model</span>
+        </label>
+        <label class="checkbox-field">
+          <input type="radio" name="ws-source" id="ws-source-seed" value="seed">
+          <span>Start from the worked example model</span>
+        </label>
+      </fieldset>
+      <div id="workspace-dialog-error" class="inline-error hidden" role="alert"></div>
+      <div class="dialog-actions">
+        <button type="button" id="workspace-dialog-cancel" class="ghost-button">Cancel</button>
+        <button type="submit" id="workspace-dialog-submit" class="primary">Create workspace</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="auth-dialog" class="import-dialog auth-dialog" aria-labelledby="auth-dialog-title">
+    <form id="auth-login-form" autocomplete="on">
+      <div class="section-row">
+        <h2 id="auth-dialog-title">Sign in to Counterfactual</h2>
+        <button type="button" class="icon-button" id="close-auth-dialog" aria-label="Close sign-in dialog">×</button>
+      </div>
+      <p id="auth-dialog-lead" class="dialog-lead">Sign in with a local account to access your private server workspaces.</p>
+      <label class="field">Username
+        <input id="auth-username" name="username" type="text" autocomplete="username" required maxlength="64" spellcheck="false">
+      </label>
+      <label class="field">Password
+        <input id="auth-password" name="password" type="password" autocomplete="current-password" required maxlength="128">
+      </label>
+      <div id="auth-error" class="inline-error hidden" role="alert"></div>
+      <p class="auth-note">Local accounts are provisioned through the Counterfactual CLI. Standalone browser-local mode requires no account.</p>
+      <div class="dialog-actions">
+        <button type="button" id="auth-use-offline" class="ghost-button">Use browser-local workspace</button>
+        <button type="submit" id="auth-submit" class="primary">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="copilot-dialog" class="import-dialog copilot-dialog" aria-labelledby="copilot-title">
+    <div class="section-row">
+      <h2 id="copilot-title">Decision brief</h2>
+      <button type="button" class="icon-button" id="close-copilot-dialog" aria-label="Close decision brief">×</button>
+    </div>
+    <div class="copilot-controls">
+      <label class="field copilot-intent-field">Question focus
+        <select id="copilot-intent" aria-label="Decision brief question focus">
+          <option value="explain_selection">Explain selection &amp; scenario</option>
+          <option value="challenge_assumptions">Challenge assumptions</option>
+          <option value="interpret_empirical">Interpret empirical estimate</option>
+          <option value="explain_optimizer">Explain optimizer result</option>
+          <option value="explain_experiment">Explain experiment plan &amp; ITT</option>
+          <option value="next_action">Suggest next step</option>
+        </select>
+      </label>
+      <button type="button" id="copilot-refresh" class="soft-button compact-button">Refresh</button>
+    </div>
+    <div id="copilot-body" class="copilot-body" aria-live="polite"></div>
+  </dialog>
+
+  <dialog id="learn-dialog" class="import-dialog learn-dialog" aria-labelledby="learn-dialog-title">
+    <div class="section-row">
+      <h2 id="learn-dialog-title">Learning &amp; business cases</h2>
+      <button type="button" class="icon-button" id="close-learn-dialog" aria-label="Close learning cases">×</button>
+    </div>
+    <div id="learn-dialog-body" class="learn-dialog-body"></div>
+  </dialog>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="engine.js"></script>
+  <script src="schema.js"></script>
+  <script src="causal-graph.js"></script>
+  <script src="analysis.js"></script>
+  <script src="workspace-store.js"></script>
+  <script src="analytics-ui.js"></script>
+  <script src="dataset.js"></script>
+  <script src="estimator.js"></script>
+  <script src="optimizer.js"></script>
+  <script src="experiment.js"></script>
+  <script src="decision-ui.js"></script>
+  <script src="copilot-evidence.js"></script>
+  <script src="copilot-ui.js"></script>
+  <script src="learning-cases.js"></script>
+  <script src="learning-engine.js"></script>
+  <script src="learning-ui.js"></script>
+  <script src="motion.js"></script>
+  <script src="workspace-client.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

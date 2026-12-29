@@ -1,0 +1,19 @@
+{
+  "name": "counterfactual",
+  "version": "0.8.0-rc.1",
+  "private": true,
+  "description": "Graph-first causal decision workspace with standalone static offline mode and loopback-only authenticated local SQLite persistence.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node scripts/run-tests.mjs",
+    "build:static-offline": "node scripts/build-static-offline.mjs",
+    "build:source-export": "node scripts/build-source-export.mjs",
+    "e2e:browser": "node scripts/e2e-browser.mjs",
+    "bench": "node scripts/perf-bench.mjs",
+    "release:check": "node scripts/release-check.mjs"
+  },
+  "dependencies": {}
+}
